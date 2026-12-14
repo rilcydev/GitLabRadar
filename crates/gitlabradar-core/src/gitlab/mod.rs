@@ -25,6 +25,10 @@ pub mod mrs;
 /// MR enrichment (Task 7): approvals, approver diff, mention detection.
 pub mod enrich;
 
+/// Pipeline endpoints (Task 8): batched project pipelines, the active sweep,
+/// jobs/details enrichment, and the watched/age filters.
+pub mod pipelines;
+
 /// Query parameters for [`GitLabClient::get_json`], borrowed at the call site:
 /// `&[("scope".into(), "all".into())]`. Both key and value are `Cow<str>` so
 /// literals (`"scope".into()`) and owned values (`per_page.to_string().into()`)

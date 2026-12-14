@@ -236,8 +236,9 @@ impl GitLabClient {
     }
 
     /// Single project (TS `getProject`). Temporary home in this module until
-    /// Task 9 moves it into the projects module.
-    async fn get_project(&self, project_id: i64) -> Option<GitLabProject> {
+    /// Task 9 moves it into the projects module; shared with the pipelines
+    /// module, which fills batches from one call.
+    pub(super) async fn get_project(&self, project_id: i64) -> Option<GitLabProject> {
         self.get_json(&format!("/projects/{project_id}"), &[])
             .await
             .ok()

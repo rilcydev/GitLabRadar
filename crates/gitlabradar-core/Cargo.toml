@@ -12,6 +12,7 @@ futures = { workspace = true }
 thiserror = { workspace = true }
 security-framework = { workspace = true }
 uuid = { workspace = true }
+jiff = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
