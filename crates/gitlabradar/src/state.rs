@@ -5,9 +5,10 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use gitlabradar_core::models::UpdateInfo;
+use gitlabradar_core::gitlab::GitLabClient;
+use gitlabradar_core::models::{MergeRequest, UpdateInfo};
 use gitlabradar_core::notifications::RadarEvent;
-use gitlabradar_core::polling::{PollingHandle, RadarSnapshot, UntagSnapshot};
+use gitlabradar_core::polling::{calculate_status, PollingHandle, RadarSnapshot, UntagSnapshot};
 use gitlabradar_core::store::{AccountsStore, ConfigStore};
 use gpui_kit::{Context, Entity, Global};
 
@@ -49,6 +50,14 @@ pub struct RadarModel {
     /// (same behavior in test and production); the counter only adds a way
     /// to observe the dispatch, since a `PollingHandle` cannot be spied on.
     refresh_requests: Cell<u64>,
+    /// Same observability contract for the tray-status recalculations the
+    /// MR tab's dismiss/restore commands dispatch ([`Self::status_recalculations`]).
+    status_recalculations: Cell<u64>,
+    /// Same observability contract for the "me" member actions (MR tab
+    /// "Assign me"/"Add me as reviewer"): the command spawns a background
+    /// GitLab write; the counter observes the dispatch without network.
+    assign_me_requests: Cell<u64>,
+    add_reviewer_requests: Cell<u64>,
 }
 
 impl RadarModel {
@@ -71,6 +80,9 @@ impl RadarModel {
             update_info: None,
             polling,
             refresh_requests: Cell::new(0),
+            status_recalculations: Cell::new(0),
+            assign_me_requests: Cell::new(0),
+            add_reviewer_requests: Cell::new(0),
         }
     }
 
@@ -181,4 +193,11 @@ pub async fn pump(
             Err(async_channel::RecvError) => return true,
         }
     }
+}
+
+/// The two MR-tab member actions, differing only in the endpoint called.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemberAction {
+    Assign,
+    AddReviewer,
 }

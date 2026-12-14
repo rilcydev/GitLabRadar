@@ -10,9 +10,12 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::Theme;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, relative, AnyElement, App, Div, ElementId, FontWeight, IntoElement, SharedString,
-    Stateful, TestSupportExt as _, Window,
+    div, px, relative, AnyElement, App, Div, ElementId, FontWeight, Hsla, IntoElement,
+    SharedString, Stateful, TestSupportExt as _, Window,
 };
+
+/// [`row_card`]'s registered row element.
+type ObservedRow = Observed<Stateful<Div>>;
 
 use gitlabradar_core::polling::{RadarSnapshot, UntagSnapshot};
 
@@ -161,7 +164,10 @@ fn count_badge(kind: TabKind, count: usize, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// Shared section block: header (title + count) above a list of rows.
+/// Shared section block: header (colored icon box + title + count) above a
+/// list of rows — `SectionHeader.tsx` anatomy (Task 17 replaced the
+/// placeholder pill with the real TS header: 18px tinted icon box with the
+/// white circle glyph, uppercase 11px title, right-aligned count).
 ///
 /// TS parity (`MergeRequestsTab.tsx`): a section with nothing to show
 /// collapses — it renders `None` when the count is zero and no children
@@ -170,6 +176,7 @@ pub struct Section {
     id: SharedString,
     title: &'static str,
     count: usize,
+    icon_color: Option<Hsla>,
     children: Vec<AnyElement>,
 }
 
@@ -179,11 +186,18 @@ impl Section {
             id: id.into(),
             title,
             count,
+            icon_color: None,
             children: Vec::new(),
         }
     }
 
-    #[allow(dead_code)] // Tasks 17-19 push their rows through this
+    /// Colors the header's icon box (TSX `iconBackground`; release/PO
+    /// sections — Tasks 19-20 — keep a green one).
+    pub fn icon_color(mut self, color: Hsla) -> Self {
+        self.icon_color = Some(color);
+        self
+    }
+
     pub fn child(mut self, child: impl IntoElement) -> Self {
         self.children.push(child.into_any_element());
         self
@@ -195,6 +209,39 @@ impl Section {
         if self.count == 0 && self.children.is_empty() {
             return None;
         }
+        let mut header = div()
+            .id(SharedString::from(format!("{}-header", self.id)))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap_2()
+            .pl_1();
+        header = header.children(self.icon_color.map(|color| {
+            // index.html:405-423: 18px rounded box, one white circle glyph
+            // inside.
+            div()
+                .size(px(18.0))
+                .rounded(px(5.0))
+                .bg(color)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().size(px(10.0)).rounded_full().bg(gpui_kit::white()))
+        }));
+        header = header.child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.colors.muted_foreground)
+                .child(self.title.to_uppercase()),
+        );
+        header = header.child(
+            div()
+                .ml_auto()
+                .text_size(px(10.0))
+                .text_color(theme.colors.muted_foreground)
+                .child(self.count.to_string()),
+        );
         Some(
             div()
                 .id(self.id)
@@ -202,29 +249,7 @@ impl Section {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{:?}-header", self.title)))
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.colors.muted_foreground)
-                                .child(self.title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.0))
-                                .text_color(theme.colors.muted_foreground)
-                                .bg(theme.colors.muted)
-                                .rounded_full()
-                                .px(px(5.0))
-                                .child(self.count.to_string()),
-                        ),
-                )
+                .child(header)
                 .children(self.children)
                 .into_any_element(),
         )
@@ -232,14 +257,19 @@ impl Section {
 }
 
 /// List-row wrapper with the hover background every tab's rows share
-/// (Tasks 17-19 put their row contents inside).
-#[allow(dead_code)]
-pub fn row_card(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
+/// (Tasks 17-19 put their row contents inside). Relative so row-local
+/// absolutely-positioned layers (the MR age accent bar) anchor to it, like
+/// `ItemCard`'s `.item` in the TS. Registered for UI-test queries
+/// (`Observed` wraps the stateful div under test-support).
+pub fn row_card(id: impl Into<ElementId>, theme: &Theme) -> ObservedRow {
     div()
         .id(id)
+        .test_support()
         .w_full()
         .flex()
         .flex_col()
+        .relative()
+        .overflow_hidden()
         .rounded(theme.radius)
         .px_2()
         .py_1p5()

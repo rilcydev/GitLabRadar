@@ -38,6 +38,7 @@ use gpui_kit::{
 };
 
 mod fmt;
+mod mrs;
 mod tabs;
 
 use crate::state::RadarModel;
@@ -471,12 +472,19 @@ impl MenubarView {
             // tab strip is hidden for the mode (TSX `tabsDisplay`).
             return body.child(tabs::po_placeholder(theme)).into_any_element();
         }
-        body.child(tabs::tab_placeholder(
-            self.active_tab,
-            counts[self.active_tab.ix()],
-            theme,
-        ))
-        .into_any_element()
+        let content = match self.active_tab {
+            // Task 17: the real MR tab (sections, badges, dismiss).
+            TabKind::MergeRequests => mrs::render_tab(
+                &self.model,
+                Arc::clone(&self.config),
+                Arc::clone(&self.accounts),
+                cx,
+            ),
+            TabKind::Pipelines | TabKind::Releases | TabKind::Untag => {
+                tabs::tab_placeholder(self.active_tab, counts[self.active_tab.ix()], theme)
+            }
+        };
+        body.child(content).into_any_element()
     }
 
     /// Footer status row: connection dot plus the "Updated x ago" label
@@ -964,11 +972,12 @@ mod tests {
             assert_eq!(window.find("tab-badge-pipelines").label(), Some("1"));
             assert_eq!(window.find("tab-badge-releases").label(), Some("1"));
             assert_eq!(window.find("tab-badge-untag").label(), Some("2"));
-            // MRs is the active tab; its placeholder body is mounted.
-            assert_eq!(
-                window.find("tab-body-mrs").label(),
-                Some("MRs tab lands in Task 17")
-            );
+            // MRs is the active tab; its real body (Task 17) is mounted —
+            // the two canned assignee MRs land in one "Assigned" section.
+            assert!(window.try_find("mrs-list").is_some());
+            assert!(window.try_find("section-assignee-header").is_some());
+            assert!(window.try_find("mr-row-1").is_some());
+            assert!(window.try_find("mr-row-2").is_some());
             // Footer carries the "Updated x ago" label.
             assert_eq!(
                 window.find("footer-updated").label(),
