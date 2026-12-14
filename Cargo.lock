@@ -2141,6 +2141,7 @@ name = "gitlabradar-core"
 version = "0.2.9"
 dependencies = [
  "futures",
+ "jiff 1.1.1",
  "reqwest",
  "security-framework",
  "serde",
