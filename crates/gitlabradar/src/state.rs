@@ -1026,9 +1026,10 @@ pub(crate) static GITLAB_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::
 
 /// One-off authenticated client for an account, or `None` without an active
 /// account/token (the TS handlers skip exactly those in their account
-/// loops). Shared with the preferences window's Projects page (search runs
-/// against every active account, `GITLAB_SEARCH_PROJECTS`).
-pub(crate) fn client_for(accounts: &AccountsStore, account_id: &str) -> Option<GitLabClient> {
+/// loops). The preferences window's Projects search inlines its own
+/// per-account loop (`GITLAB_SEARCH_PROJECTS` semantics), so this stays
+/// private to the model's picker/notes flows.
+fn client_for(accounts: &AccountsStore, account_id: &str) -> Option<GitLabClient> {
     let account = accounts.get_by_id(account_id)?;
     if !account.is_active {
         return None;

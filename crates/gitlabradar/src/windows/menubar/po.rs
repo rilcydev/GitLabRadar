@@ -427,10 +427,10 @@ fn empty_state(watched: bool, theme: &Theme) -> AnyElement {
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(action)
-                .on_click(|_, _, _cx| {
-                    // TSX api.app.showPreferences(); the window lands in
-                    // Task 21 — same interim notice as the tray entry.
-                    eprintln!("gitlabradar: preferences requested (window lands in Task 21)");
+                .on_click(|_, _, cx| {
+                    // TSX api.app.showPreferences(): opens (or focuses) the
+                    // preferences window (Task 21).
+                    crate::windows::prefs::PrefsWindow::open(cx);
                 }),
         )
         .into_any_element()

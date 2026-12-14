@@ -68,6 +68,11 @@ pub struct AccountsPageView {
     status: Option<(String, StatusKind)>,
     /// Account whose token re-entry form is open (`Some(id)`).
     token_edit: Option<String>,
+    /// Ids of accounts that HAVE a token. Presence is all the render needs
+    /// (the "Token required — edit to re-enter" state); caching it keeps
+    /// the per-render path free of blocking Keychain reads — TSX never
+    /// reads tokens here. Refreshed on add/remove/re-entry.
+    token_presence: std::collections::HashSet<String>,
 }
 
 impl AccountsPageView {
@@ -93,6 +98,14 @@ impl AccountsPageView {
                 .placeholder("glpat-xxxxxxxxxxxx")
                 .masked(true)
         });
+        // One Keychain presence read per account, at mount — never per
+        // render (see the `token_presence` field doc).
+        let token_presence = accounts
+            .get_all()
+            .into_iter()
+            .filter(|account| accounts.token(&account.id).is_some())
+            .map(|account| account.id)
+            .collect();
         Self {
             accounts,
             model,
@@ -103,6 +116,7 @@ impl AccountsPageView {
             submitting: false,
             status: None,
             token_edit: None,
+            token_presence,
         }
     }
 
@@ -181,6 +195,7 @@ impl AccountsPageView {
                     account.username = username;
                     account.avatar_url = avatar_url;
                 });
+                self.token_presence.insert(account.id.clone());
                 // TS restarts polling so the new account is fetched now.
                 self.model.update(cx, |model, _| model.refresh_now());
                 self.show_status("Account added successfully!", StatusKind::Success, cx);
@@ -200,6 +215,7 @@ impl AccountsPageView {
     fn remove_account(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.accounts.remove(id) {
             self.token_edit = None;
+            self.token_presence.remove(id);
             self.model.update(cx, |model, _| model.refresh_now());
             self.show_status("Account deleted", StatusKind::Success, cx);
         }
@@ -278,6 +294,7 @@ impl AccountsPageView {
             account.username = username;
             account.avatar_url = avatar_url;
         });
+        self.token_presence.insert(account.id.clone());
         self.token_edit = None;
         self.model.update(cx, |model, _| model.refresh_now());
         self.show_status("Token saved", StatusKind::Success, cx);
@@ -334,7 +351,7 @@ impl Render for AccountsPageView {
                 .enumerate()
                 .flat_map(|(ix, account)| {
                     let weak: WeakEntity<Self> = cx.entity().downgrade();
-                    let has_token = self.accounts.token(&account.id).is_some();
+                    let has_token = self.token_presence.contains(&account.id);
                     let account_id = account.id.clone();
                     let mut rows = vec![div()
                         .id(SharedString::from(format!("account-{ix}")))
@@ -873,6 +890,13 @@ mod tests {
             accounts.get_by_id("mig-1").expect("still there").username,
             "reuser"
         );
+        // The cached token-presence refreshed: the "Token required" state
+        // is gone from the rendered list.
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("account-tokenless-0")).is_none());
+        })
+        .expect("window alive");
     }
 
     /// Delete removes the account AND its backend token.
