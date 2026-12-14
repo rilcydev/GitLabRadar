@@ -8,6 +8,13 @@ gitlabradar-core = { path = "../gitlabradar-core" }
 gpui-kit = { workspace = true }
 tray-core = { workspace = true }
 tray-host-gpui = { workspace = true }
+dirs = { workspace = true }
+async-channel = { workspace = true }
+
+[dev-dependencies]
+# Headless UI harness for `#[gpui_kit::test]` (TestAppContext + observers).
+gpui-kit = { workspace = true, features = ["test-support"] }
+futures = { workspace = true }
 
 [lints]
 workspace = true

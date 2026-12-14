@@ -615,6 +615,13 @@ pub struct PollingHandle {
 pub fn spawn(config_dir: PathBuf) -> PollingHandle {
     let accounts = Arc::new(AccountsStore::load(&config_dir).expect("accounts store loads"));
     let config = Arc::new(ConfigStore::load(&config_dir).expect("config store loads"));
+    spawn_with(accounts, config)
+}
+
+/// Like [`spawn`], but the caller supplies the stores so the app and the
+/// engine share one `ConfigStore`/`AccountsStore` instance — preferences
+/// written through the app's store are seen by the engine without a reload.
+pub fn spawn_with(accounts: Arc<AccountsStore>, config: Arc<ConfigStore>) -> PollingHandle {
     spawn_engine(PollingEngine::new(accounts, config, NotifyState::default()))
 }
 
