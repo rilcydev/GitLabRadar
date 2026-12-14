@@ -60,16 +60,6 @@ impl TabKind {
         }
     }
 
-    /// Which rewrite task replaces the shell's placeholder body.
-    pub fn lands_in(self) -> &'static str {
-        match self {
-            TabKind::MergeRequests => "Task 17",
-            TabKind::Pipelines => "Task 18",
-            TabKind::Releases => "Task 19",
-            TabKind::Untag => "Task 19",
-        }
-    }
-
     /// Position in [`TabKind::ALL`] (the strip order and badge index).
     pub fn ix(self) -> usize {
         TabKind::ALL
@@ -176,17 +166,19 @@ fn count_badge(kind: TabKind, count: usize, theme: &Theme) -> AnyElement {
 /// were added. Consumers (Tasks 17-19) push their rows via [`Self::child`].
 pub struct Section {
     id: SharedString,
-    title: &'static str,
+    /// Releases (Task 19) group by `projectPath || projectName`, so the
+    /// title is data, not a static literal like the MR sections'.
+    title: SharedString,
     count: usize,
     icon_color: Option<Hsla>,
     children: Vec<AnyElement>,
 }
 
 impl Section {
-    pub fn new(id: impl Into<SharedString>, title: &'static str, count: usize) -> Self {
+    pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>, count: usize) -> Self {
         Self {
             id: id.into(),
-            title,
+            title: title.into(),
             count,
             icon_color: None,
             children: Vec::new(),
@@ -276,33 +268,6 @@ pub fn row_card(id: impl Into<ElementId>, theme: &Theme) -> ObservedRow {
         .px_2()
         .py_1p5()
         .hover(move |style| style.bg(theme.colors.secondary))
-}
-
-/// Placeholder body for a developer tab until its task lands: a stub header
-/// plus the section scaffold fed with the tab's live count (the section
-/// collapses when the count is zero, per the TS rule).
-pub fn tab_placeholder(kind: TabKind, count: usize, theme: &Theme) -> AnyElement {
-    let section = Section::new(
-        SharedString::from(format!("section-{}", kind.key())),
-        kind.label(),
-        count,
-    )
-    .render(theme);
-    div()
-        .id(SharedString::from(format!("tab-body-{}", kind.key())))
-        .test_support()
-        .aria_label(format!("{} tab lands in {}", kind.label(), kind.lands_in()))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.colors.muted_foreground)
-                .child(format!("{} tab lands in {}", kind.label(), kind.lands_in())),
-        )
-        .children(section)
-        .into_any_element()
 }
 
 /// Placeholder body for Product Owner mode until Task 20 implements the real
@@ -418,6 +383,7 @@ mod tests {
             untag_projects: vec![UntagProject::default(), UntagProject::default()],
             excluded_count: 0,
             last_updated: snapshot.last_updated,
+            loading: false,
         };
 
         let counts = tab_counts(&snapshot, &untag, &[2], &[10], &[]);

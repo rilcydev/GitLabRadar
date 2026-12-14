@@ -60,6 +60,11 @@ pub struct RadarModel {
     /// write; the counter observes the dispatch without network.
     assign_me_requests: Cell<u64>,
     add_reviewer_requests: Cell<u64>,
+    /// Same observability contract for the untag tab's "Reset exclusions"
+    /// ([`Self::clear_untag_exclusions`]): the command clears the config
+    /// list and triggers an untag-only refresh; the counter observes the
+    /// dispatch without waiting for the pass to land.
+    untag_refresh_requests: Cell<u64>,
     /// Floating comments panel state (TSX `NotesPanelState`): open for one
     /// (project, iid) or closed. Fetch status rides along.
     notes_panel: Option<NotesPanel>,
@@ -71,6 +76,12 @@ pub struct RadarModel {
     /// on any new snapshot (TSX clears on `data.mergeRequests`), and on
     /// dismiss/restore (TSX clears in the handlers).
     done_actions: HashSet<(i64, MemberAction)>,
+    /// Expanded untag rows, keyed by the row's position in the snapshot
+    /// (TSX `expandedIndices`: the array index, NOT the project id —
+    /// UntagProjectRow.tsx's `idx` doc comment). Reset to empty whenever a
+    /// fresh untag snapshot arrives (TSX resets the set on every
+    /// `untagProjects` array change — a rebuilt list is always collapsed).
+    untag_expanded: HashSet<usize>,
 }
 
 /// Fetch/render status of the floating comments panel (TSX
@@ -165,9 +176,11 @@ impl RadarModel {
             status_recalculations: Cell::new(0),
             assign_me_requests: Cell::new(0),
             add_reviewer_requests: Cell::new(0),
+            untag_refresh_requests: Cell::new(0),
             notes_panel: None,
             member_picker: None,
             done_actions: HashSet::new(),
+            untag_expanded: HashSet::new(),
         }
     }
 
@@ -191,6 +204,25 @@ impl RadarModel {
     /// How many "Add me as reviewer" actions dispatched through this model.
     pub fn add_reviewer_requests(&self) -> u64 {
         self.add_reviewer_requests.get()
+    }
+
+    /// How many "Reset exclusions" commands dispatched through this model.
+    pub fn untag_refresh_requests(&self) -> u64 {
+        self.untag_refresh_requests.get()
+    }
+
+    /// Whether the untag row at this snapshot position is expanded.
+    pub fn untag_row_expanded(&self, idx: usize) -> bool {
+        self.untag_expanded.contains(&idx)
+    }
+
+    /// Toggles one untag row's commit list (TSX `toggleExpanded`). Position,
+    /// not project id — see [`RadarModel::untag_expanded`].
+    pub fn toggle_untag_row(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if !self.untag_expanded.remove(&idx) {
+            self.untag_expanded.insert(idx);
+        }
+        cx.notify();
     }
 
     /// Hides one MR: appends its id to the config `dismissedMRs` list (idem
@@ -241,6 +273,33 @@ impl RadarModel {
     /// tray status.
     pub fn restore_pipelines(&mut self, config: &ConfigStore, cx: &mut Context<Self>) {
         config.update(|config| config.dismissed_pipelines.clear());
+        self.recalculate_and_apply_status(config, cx);
+    }
+
+    /// Hides one release: appends its id to the config `dismissedReleases`
+    /// list (idempotent, TS `GITLAB_DISMISS_RELEASE`, handlers.ts:257-266)
+    /// and recomputes the tray status — the TS handler calls
+    /// `recalculateStatus()` here just like the MR/pipeline ones, even
+    /// though `calculateStatus` itself never reads the release list.
+    pub fn dismiss_release(
+        &mut self,
+        release_id: i64,
+        config: &ConfigStore,
+        cx: &mut Context<Self>,
+    ) {
+        config.update(|config| {
+            if !config.dismissed_releases.contains(&release_id) {
+                config.dismissed_releases.push(release_id);
+            }
+        });
+        self.recalculate_and_apply_status(config, cx);
+    }
+
+    /// Restores every hidden release: empties `dismissedReleases` (TS
+    /// `GITLAB_RESTORE_RELEASES`, handlers.ts:268-274) and recomputes the
+    /// tray status.
+    pub fn restore_releases(&mut self, config: &ConfigStore, cx: &mut Context<Self>) {
+        config.update(|config| config.dismissed_releases.clear());
         self.recalculate_and_apply_status(config, cx);
     }
 
@@ -625,9 +684,17 @@ impl RadarModel {
         self.polling.recalculate_status();
     }
 
-    /// Empties the untag exclusion list.
-    pub fn clear_untag_exclusions(&self) {
+    /// Untag-tab "Reset exclusions" (TS `GITLAB_CLEAR_UNTAG_EXCLUSIONS`,
+    /// handlers.ts:340-344): empties the config exclusion list, then
+    /// triggers an untag-only refresh — the refreshed
+    /// `untagProjects`/`untagExcludedCount` arrive with the pass's publish,
+    /// not from this call.
+    pub fn clear_untag_exclusions(&mut self, cx: &mut Context<Self>) {
+        self.untag_refresh_requests
+            .set(self.untag_refresh_requests.get() + 1);
         self.polling.clear_untag_exclusions();
+        self.polling.refresh_untag();
+        cx.notify();
     }
 
     /// Per-batch apply step: the engine publishes snapshots BEFORE sending
@@ -648,6 +715,13 @@ impl RadarModel {
         cx: &mut Context<Self>,
     ) {
         self.snapshot = snapshot;
+        // TSX resets `expandedIndices` when `data.untagProjects` gets a new
+        // array — which happens exactly when a fresh untag publish lands,
+        // never on an unrelated re-render. The engine swaps the untag cell
+        // only on an untag pass, so the Arc identity is that signal.
+        if !Arc::ptr_eq(&self.untag, &untag) {
+            self.untag_expanded.clear();
+        }
         self.untag = untag;
         // TSX clears `doneActions` on every `data.mergeRequests` change.
         self.done_actions.clear();

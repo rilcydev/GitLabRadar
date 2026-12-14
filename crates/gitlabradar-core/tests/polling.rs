@@ -665,6 +665,101 @@ async fn spawn_handle_polls_publishes_and_emits_events() {
     );
 }
 
+/// The handle's `clear_untag_exclusions()` + `refresh_untag()` pair (TS
+/// `clearExclusions()` + `refresh()`, handlers.ts:340-344): the exclusion
+/// list empties through the handle, and the control-triggered pass
+/// re-evaluates every watched project from scratch — the tagless project
+/// is re-auto-excluded (its fetch fails against 127.0.0.1:9, which the
+/// untag endpoint degrades to "no tags"; the port refuses instantly, no
+/// DNS stall).
+#[tokio::test]
+async fn clear_exclusions_then_refresh_untag_reruns_the_pass() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let account_id = "untag-control-test-account";
+    std::fs::write(
+        dir.path().join("accounts.json"),
+        json!({
+            "accounts": [{
+                "id": account_id,
+                "name": "Untag control",
+                "instanceUrl": "http://127.0.0.1:9",
+                "username": "",
+                "avatarUrl": null,
+                "isActive": true
+            }]
+        })
+        .to_string(),
+    )
+    .expect("write accounts.json");
+    std::fs::write(
+        dir.path().join("config.json"),
+        json!({
+            "refreshInterval": 3_600_000,
+            "watchedProjectIds": [10],
+            "untagExcludedProjectIds": [10]
+        })
+        .to_string(),
+    )
+    .expect("write config.json");
+    keychain::save_token(account_id, "untag-control-token").expect("keychain save");
+    let _token_guard = RawTokenGuard(account_id.to_string());
+
+    let handle = spawn(dir.path().to_path_buf());
+
+    // The very first untag pass settles the tab's loading gate (Task 19:
+    // `UntagSnapshot.loading`, TS `isUntagLoading`), success or failure
+    // alike.
+    let settled = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if !handle.untag_snapshot().loading {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        settled.is_ok(),
+        "the first untag pass settles the loading gate"
+    );
+    assert_eq!(
+        handle.untag_snapshot().excluded_count,
+        1,
+        "test premise: the pre-seeded exclusion is counted"
+    );
+
+    // The clear empties the engine's own list and persists it.
+    handle.clear_untag_exclusions();
+    let persisted: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("config.json")).expect("read config"),
+    )
+    .expect("parse config");
+    assert_eq!(
+        persisted["untagExcludedProjectIds"],
+        json!([]),
+        "the clear persists through the engine's own config: {persisted}"
+    );
+
+    // The control-triggered pass re-evaluates from scratch: the tagless
+    // project is re-auto-excluded (count re-read after the pass, so a
+    // wedged pass would never flip this).
+    handle.refresh_untag();
+    let rerun = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if handle.untag_snapshot().excluded_count == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        rerun.is_ok(),
+        "refresh_untag re-ran the pass and re-excluded the tagless project"
+    );
+    handle.stop();
+}
+
 #[test]
 fn snapshot_starts_loading_until_the_first_poll_publishes() {
     // index.html:2331: isLoading starts true and flips false once the first

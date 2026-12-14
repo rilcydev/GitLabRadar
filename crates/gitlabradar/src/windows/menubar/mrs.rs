@@ -1641,6 +1641,7 @@ mod tests {
             untag_projects: Vec::new(),
             excluded_count: 0,
             last_updated: snapshot.last_updated,
+            loading: false,
         })
     }
 

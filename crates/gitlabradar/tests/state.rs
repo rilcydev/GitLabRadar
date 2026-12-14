@@ -61,6 +61,7 @@ fn untag_snapshot(excluded_count: usize) -> Arc<UntagSnapshot> {
         excluded_count,
         // Any timestamp does: tests never read it back.
         last_updated: RadarSnapshot::empty().last_updated,
+        loading: false,
     })
 }
 
@@ -156,11 +157,14 @@ fn model_mirrors_engine_and_delegates_commands(cx: &mut TestAppContext) {
     });
 
     cx.update(|cx| {
-        entity.read(cx).refresh_now();
-        entity.read(cx).restart_interval();
-        entity.read(cx).recalculate_status();
-        entity.read(cx).clear_untag_exclusions();
+        let model = entity.read(cx);
+        model.refresh_now();
+        model.restart_interval();
+        model.recalculate_status();
     });
+    // The untag command now also dispatches an untag-only refresh, so it
+    // takes `&mut self` like the other interacting commands.
+    entity.update(cx, |model, cx| model.clear_untag_exclusions(cx));
 
     // Update-info is carried on the model for the Task 22 update banner.
     entity.update(cx, |model, cx| {

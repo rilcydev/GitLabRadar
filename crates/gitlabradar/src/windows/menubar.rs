@@ -40,7 +40,9 @@ use gpui_kit::{
 mod fmt;
 mod mrs;
 mod pipelines;
+mod releases;
 mod tabs;
+mod untag;
 
 use crate::state::RadarModel;
 use tabs::TabKind;
@@ -455,7 +457,7 @@ impl MenubarView {
         )
     }
 
-    fn render_body(&self, counts: [usize; 4], cx: &Context<Self>) -> impl IntoElement {
+    fn render_body(&self, _counts: [usize; 4], cx: &Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx);
         let body = div().id("menubar-body").flex_1().overflow_y_scroll().p_3();
         if !self.accounts.has_accounts() {
@@ -483,9 +485,11 @@ impl MenubarView {
             ),
             // Task 18: the real pipelines tab (rows, chips, jobs, dismiss).
             TabKind::Pipelines => pipelines::render_tab(&self.model, Arc::clone(&self.config), cx),
-            TabKind::Releases | TabKind::Untag => {
-                tabs::tab_placeholder(self.active_tab, counts[self.active_tab.ix()], theme)
-            }
+            // Task 19: the real releases tab (sections per project,
+            // deployment rows, dismiss) and untag tab (exclusions, commit
+            // lists).
+            TabKind::Releases => releases::render_tab(&self.model, Arc::clone(&self.config), cx),
+            TabKind::Untag => untag::render_tab(&self.model, cx),
         };
         body.child(content).into_any_element()
     }
@@ -778,6 +782,7 @@ mod tests {
             untag_projects: vec![UntagProject::default(), UntagProject::default()],
             excluded_count: 0,
             last_updated: snapshot.last_updated,
+            loading: false,
         })
     }
 
@@ -1013,6 +1018,24 @@ mod tests {
             .update(cx, |view, _, _| {
                 assert_eq!(view.active_tab, TabKind::Pipelines);
             })
+            .expect("window alive");
+
+        // Task 19: tabs 2/3 mount the real releases/untag bodies over the
+        // canned data (1 release in "group/proj", 2 untag projects).
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click(2usize, cx);
+            assert!(window
+                .try_find("section-releases-group/proj-header")
+                .is_some());
+            assert!(window.try_find("release-row-20").is_some());
+            window.click(3usize, cx);
+            assert!(window.try_find("untag-list").is_some());
+            assert!(window.try_find("untag-row-0").is_some());
+            assert!(window.try_find("untag-row-1").is_some());
+        })
+        .expect("window alive");
+        handle
+            .update(cx, |view, _, _| assert_eq!(view.active_tab, TabKind::Untag))
             .expect("window alive");
     }
 

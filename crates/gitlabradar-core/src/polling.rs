@@ -97,6 +97,15 @@ pub struct UntagSnapshot {
     pub untag_projects: Vec<crate::models::UntagProject>,
     pub excluded_count: usize,
     pub last_updated: Timestamp,
+    /// Task 19 fix, additive, mirroring [`RadarSnapshot::loading`]: `true`
+    /// only before the first untag pass settles — the untag tab gates its
+    /// "Scanning unreleased commits…" state on it. The TS renderer keeps a
+    /// SEPARATE `isUntagLoading` flag (index.html:2338, DataProvider.tsx's
+    /// doc comment): reusing the radar `isLoading` would flip the untag
+    /// spinner off while the (slower, 5-minute-cadence) untag fetch is
+    /// still outstanding, rendering the "All Tagged" empty state for a
+    /// window the source shows a spinner in.
+    pub loading: bool,
 }
 
 impl UntagSnapshot {
@@ -105,6 +114,7 @@ impl UntagSnapshot {
             untag_projects: Vec::new(),
             excluded_count: 0,
             last_updated: Timestamp::now(),
+            loading: true,
         }
     }
 }
@@ -593,6 +603,10 @@ impl PollingEngine {
             untag_projects,
             excluded_count,
             last_updated: Timestamp::now(),
+            // A published pass is by definition the first pass having
+            // settled (TS isUntagLoading flips false on the first untag
+            // result, success or failure alike).
+            loading: false,
         }
     }
 }
@@ -603,6 +617,7 @@ enum Control {
     Refresh,
     RestartInterval,
     Recalculate,
+    RefreshUntag,
     Stop,
 }
 
@@ -700,6 +715,11 @@ async fn poll_loop(
                     ticker = tokio::time::interval(refresh_period(&engine.config));
                 }
                 Ok(Control::Recalculate) => engine.recalculate_status(),
+                // TS `untagPollingService.refresh()` (handlers.ts:337-339):
+                // an untag-only pass, distinct from a full radar refresh.
+                Ok(Control::RefreshUntag) => {
+                    engine.refresh_untag_once().await;
+                }
                 Ok(Control::Stop) | Err(_) => break,
             },
         }
@@ -744,6 +764,13 @@ impl PollingHandle {
     pub fn clear_untag_exclusions(&self) {
         self.config
             .update(|config| config.untag_excluded_project_ids.clear());
+    }
+
+    /// Runs one untag cadence pass now (TS `untagPollingService.refresh()`,
+    /// handlers.ts:337-339) — an untag-only refresh, unlike
+    /// [`Self::refresh_now`].
+    pub fn refresh_untag(&self) {
+        let _ = self.control.try_send(Control::RefreshUntag);
     }
 
     /// Signals the loop to stop and joins the thread. May block for the

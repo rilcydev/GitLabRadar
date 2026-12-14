@@ -244,13 +244,13 @@ fn mount_tray(cx: &mut App) {
 }
 
 /// Menu/click reactions. `open_prefs` logs until the preferences window
-/// exists (Task 19); `check_updates` logs until Task 22 wires the real
+/// exists (Task 21); `check_updates` logs until Task 22 wires the real
 /// check; `refresh` polls now.
 fn tray_callbacks() -> TrayCallbacks {
     TrayCallbacks {
         open_popup: Arc::new(MenubarWindow::toggle),
         open_prefs: Arc::new(|_cx| {
-            eprintln!("gitlabradar: preferences requested (window lands in Task 19)");
+            eprintln!("gitlabradar: preferences requested (window lands in Task 21)");
         }),
         refresh: Arc::new(|cx| {
             let model = cx.global::<AppState>().model.clone();
