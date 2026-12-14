@@ -250,3 +250,32 @@ fn single_instance_recovers_from_stale_socket_file() {
         Instance::Primary(_)
     ));
 }
+
+/// Two near-simultaneous launches must yield exactly one primary: the loser
+/// pings the winner's socket instead of unlinking it.
+#[test]
+fn simultaneous_acquires_yield_exactly_one_primary() {
+    let dir = temp_data_dir("simultaneous");
+    let dir = Arc::new(dir);
+
+    let results: Vec<Instance> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let dir = Arc::clone(&dir);
+                scope.spawn(move || single_instance::acquire(&dir).unwrap())
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    let primaries = results
+        .iter()
+        .filter(|r| matches!(r, Instance::Primary(_)))
+        .count();
+    let secondaries = results
+        .iter()
+        .filter(|r| matches!(r, Instance::Secondary))
+        .count();
+    assert_eq!(primaries, 1, "exactly one launch may win the lock");
+    assert_eq!(secondaries, 1, "the loser must ping and stand down");
+}
