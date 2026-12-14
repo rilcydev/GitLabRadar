@@ -4,6 +4,7 @@ pub mod models;
 pub mod notifications;
 pub mod polling;
 pub mod store;
+pub mod update;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
