@@ -9,7 +9,7 @@ use gitlabradar_core::models::GitLabUser;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use wiremock::matchers::{body_partial_json, method, path, query_param};
+use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 fn user_json(id: i64) -> serde_json::Value {
@@ -27,6 +27,7 @@ async fn validate_token_returns_user_and_caches_id() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/v4/user"))
+        .and(header("PRIVATE-TOKEN", "token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(user_json(42)))
         .mount(&server)
         .await;

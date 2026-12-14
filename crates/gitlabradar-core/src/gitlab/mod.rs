@@ -82,7 +82,8 @@ impl GitLabClient {
 
     /// GET `{base}{path}?{query}` and deserialize the JSON body into `T`.
     ///
-    /// `path` starts with `/` and may contain `{placeholders}`; `query` is a
+    /// `path` is sent verbatim after the base — interpolate ids at the call
+    /// site, e.g. `format!("/projects/{id}/merge_requests")`. `query` is a
     /// [`Query`] slice — pass `&[]` for none. Non-2xx statuses (after the 429
     /// retry) resolve to [`CoreError::Http`].
     pub async fn get_json<T: DeserializeOwned>(
