@@ -6,11 +6,11 @@ edition = "2021"
 [dependencies]
 gitlabradar-core = { path = "../gitlabradar-core" }
 gpui-kit = { workspace = true }
-tray-core = { workspace = true }
-tray-host-gpui = { workspace = true }
+tray-icon = { workspace = true }
 dirs = { workspace = true }
 async-channel = { workspace = true }
 image = { workspace = true }
+
 
 [dev-dependencies]
 # Headless UI harness for `#[gpui_kit::test]` (TestAppContext + observers).

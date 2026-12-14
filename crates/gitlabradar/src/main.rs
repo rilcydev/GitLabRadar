@@ -173,6 +173,7 @@ fn run() -> ExitCode {
         });
 
         mount_tray(cx);
+        eprintln!("smoke-tray: ready");
         // Task 15: mount_menubar(cx) — popup window toggled per AppState pings.
     });
 
