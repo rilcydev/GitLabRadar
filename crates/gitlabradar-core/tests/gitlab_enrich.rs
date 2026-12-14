@@ -234,3 +234,62 @@ async fn mention_check_returns_false_on_fetch_error() {
 
     assert!(!client.is_user_mentioned(7, 3, "alice").await);
 }
+
+#[tokio::test]
+async fn mr_notes_filters_system_notes_and_falls_back_author_name() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/3/notes"))
+        .and(query_param("per_page", "20"))
+        .and(query_param("sort", "desc"))
+        .and(query_param("order_by", "created_at"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {
+                "id": 21,
+                "system": false,
+                "body": "LGTM",
+                "author": author_json(4, "alicia"),
+                "created_at": "2026-12-02T10:00:00Z"
+            },
+            {
+                "id": 20,
+                "system": true,
+                "body": "alicia changed target branch",
+                "author": author_json(9, "grace"),
+                "created_at": "2026-12-01T10:00:00Z"
+            },
+            {
+                "id": 19,
+                "system": false,
+                "body": "no author name here",
+                "author": { "id": 5, "username": "anon", "name": "", "avatar_url": "" },
+                "created_at": "2026-12-01T09:00:00Z"
+            }
+        ])))
+        .mount(&server)
+        .await;
+    let client = client(&server);
+
+    let notes = client.mr_notes(7, 3).await.expect("notes fetch");
+    assert_eq!(notes.len(), 2, "system notes are dropped");
+    assert_eq!(notes[0].id, 21);
+    assert_eq!(notes[0].author.name, "alicia");
+    assert_eq!(notes[0].created_at, "2026-12-02T10:00:00Z");
+    // TS panel map: `n.author?.name || 'Unknown'`.
+    assert_eq!(notes[1].author.name, "Unknown");
+    assert_eq!(notes[1].author.username, "anon");
+}
+
+#[tokio::test]
+async fn mr_notes_surfaces_fetch_errors() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests/3/notes"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let client = client(&server);
+
+    // Unlike the TS IPC handler (catch → []), the panel needs the error.
+    assert!(client.mr_notes(7, 3).await.is_err());
+}
