@@ -1,4 +1,5 @@
 pub mod models;
+pub mod store;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {

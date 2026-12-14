@@ -295,7 +295,10 @@ pub struct GitLabUser {
 }
 
 /// Transcribed from `config.ts` `NotificationConfig`.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+///
+/// `Default` mirrors `DEFAULT_CONFIG.notifications`, not all-`false`: serde field
+/// defaults on `AppConfig.notifications` pull from here when a legacy file omits it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationConfig {
     pub enabled: bool,
@@ -306,6 +309,20 @@ pub struct NotificationConfig {
     pub pipeline_failed: bool,
     pub pipeline_success: bool,
     pub mr_approved: bool,
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            new_mr_assigned: true,
+            mr_mentioned: true,
+            pipeline_started: false,
+            pipeline_failed: true,
+            pipeline_success: false,
+            mr_approved: true,
+        }
+    }
 }
 
 /// `'system' | 'light' | 'dark'`
@@ -328,32 +345,76 @@ pub enum ViewMode {
 }
 
 /// Transcribed from `config.ts` `AppConfig`.
+///
+/// Every field carries a serde default and the container defaults as a whole, so
+/// partial legacy `config.json` files deserialize to `DEFAULT_CONFIG` values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
     /// In milliseconds, default 60000.
+    #[serde(default = "default_refresh_interval")]
     pub refresh_interval: i64,
+    #[serde(default)]
     pub launch_at_startup: bool,
+    #[serde(default)]
     pub notifications: NotificationConfig,
+    #[serde(default)]
     pub watched_project_ids: Vec<i64>,
+    #[serde(default)]
     pub watched_projects_data: Vec<WatchedProject>,
+    #[serde(default)]
     pub theme: Theme,
     /// In hours, 0 = no limit.
+    #[serde(default = "default_failed_pipeline_max_age")]
     pub failed_pipeline_max_age: i64,
-    #[serde(rename = "showUnassignedMRs")]
+    #[serde(rename = "showUnassignedMRs", default)]
     pub show_unassigned_mrs: bool,
     /// Show open MRs you have commented on.
-    #[serde(rename = "showCommentedMRs")]
+    #[serde(rename = "showCommentedMRs", default)]
     pub show_commented_mrs: bool,
     /// IDs of hidden pipelines.
+    #[serde(default)]
     pub dismissed_pipelines: Vec<i64>,
     /// IDs of hidden MRs.
-    #[serde(rename = "dismissedMRs")]
+    #[serde(rename = "dismissedMRs", default)]
     pub dismissed_mrs: Vec<i64>,
     /// IDs of hidden releases.
+    #[serde(default)]
     pub dismissed_releases: Vec<i64>,
+    #[serde(default)]
     pub view_mode: ViewMode,
+    #[serde(default)]
     pub untag_excluded_project_ids: Vec<i64>,
+}
+
+impl Default for AppConfig {
+    /// Mirrors `DEFAULT_CONFIG` in `src/shared/types/config.ts`.
+    fn default() -> Self {
+        Self {
+            refresh_interval: 60_000,
+            launch_at_startup: false,
+            notifications: NotificationConfig::default(),
+            watched_project_ids: Vec::new(),
+            watched_projects_data: Vec::new(),
+            theme: Theme::System,
+            failed_pipeline_max_age: 24,
+            show_unassigned_mrs: false,
+            show_commented_mrs: false,
+            dismissed_pipelines: Vec::new(),
+            dismissed_mrs: Vec::new(),
+            dismissed_releases: Vec::new(),
+            view_mode: ViewMode::Developer,
+            untag_excluded_project_ids: Vec::new(),
+        }
+    }
+}
+
+fn default_refresh_interval() -> i64 {
+    60_000
+}
+
+fn default_failed_pipeline_max_age() -> i64 {
+    24
 }
 
 /// Transcribed from `update.ts` `UpdateInfo`.
