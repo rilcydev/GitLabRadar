@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = ["crates/gitlabradar-core", "crates/gitlabradar"]
+
+[workspace.dependencies]
+gpui-kit = "=1.0.0"
+# Fork of kkkqkx123/gui-tray@00957197 with gpui-pre 0.3.15 bumped to gpui 0.3.0,
+# required to unify with gpui-kit 1.0.0 (which wraps gpui =0.3.0). Upstream has no
+# newer commit (last push 2026-12-06, before the 0.3.0 stack shipped).
+tray-core = { git = "https://github.com/rilcydev/gui-tray", rev = "bf9bf7da649ba4165ebbaa6ef3c2f5bf80dc7095" }
+tray-host-gpui = { git = "https://github.com/rilcydev/gui-tray", rev = "bf9bf7da649ba4165ebbaa6ef3c2f5bf80dc7095", default-features = false, features = ["gpui-kit"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+arc-swap = "1"
+jiff = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+security-framework = "3"
+mac-notification-sys = "0.6"
+auto-launch = "0.5"
+wiremock = "0.6"
+dirs = "6"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[workspace.lints.cargo]
+# [workspace.dependencies] forward-declares the full pinned stack from the rewrite
+# plan; members adopt entries as tasks land, so unused-dependency noise is expected
+# during the scaffold phase.
+unused_dependencies = "allow"
+unused_workspace_dependencies = "allow"
+
+[profile.release]
+strip = true
+lto = "thin"

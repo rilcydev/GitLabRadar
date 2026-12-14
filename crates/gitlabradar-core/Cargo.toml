@@ -1,0 +1,12 @@
+[package]
+name = "gitlabradar-core"
+version = "0.2.9"
+edition = "2021"
+
+[dependencies]
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
