@@ -92,6 +92,157 @@ impl RadarModel {
         self.refresh_requests.get()
     }
 
+    /// How many tray-status recalculations ([`Self::dismiss_mr`]/
+    /// [`Self::restore_mrs`]) dispatched through this model.
+    pub fn status_recalculations(&self) -> u64 {
+        self.status_recalculations.get()
+    }
+
+    /// How many "Assign me" actions dispatched through this model.
+    pub fn assign_me_requests(&self) -> u64 {
+        self.assign_me_requests.get()
+    }
+
+    /// How many "Add me as reviewer" actions dispatched through this model.
+    pub fn add_reviewer_requests(&self) -> u64 {
+        self.add_reviewer_requests.get()
+    }
+
+    /// Hides one MR: appends its id to the config `dismissedMRs` list (idem
+    /// potent, TS `GITLAB_DISMISS_MR` handler) and recomputes the tray
+    /// status from the now-smaller visible set.
+    pub fn dismiss_mr(&mut self, mr_id: i64, config: &ConfigStore, cx: &mut Context<Self>) {
+        config.update(|config| {
+            if !config.dismissed_mrs.contains(&mr_id) {
+                config.dismissed_mrs.push(mr_id);
+            }
+        });
+        self.recalculate_and_apply_status(config, cx);
+    }
+
+    /// Restores every hidden MR: empties `dismissedMRs` (TS
+    /// `GITLAB_RESTORE_MRS`) and recomputes the tray status.
+    pub fn restore_mrs(&mut self, config: &ConfigStore, cx: &mut Context<Self>) {
+        config.update(|config| config.dismissed_mrs.clear());
+        self.recalculate_and_apply_status(config, cx);
+    }
+
+    /// MR-tab "Assign me" (TS `GITLAB_ASSIGN_MR` with the `[0]` "me"
+    /// sentinel): assigns the owning account's current user to the MR.
+    /// Builds a one-off [`GitLabClient`] from the account's stored data —
+    /// the TS handler loops over all active accounts because the renderer
+    /// does not send the account id, while the Rust [`MergeRequest`] carries
+    /// its `account_id`, so the loop collapses to one exact lookup.
+    pub fn assign_me(
+        &mut self,
+        mr: &MergeRequest,
+        accounts: &AccountsStore,
+        cx: &mut Context<Self>,
+    ) {
+        self.assign_me_requests
+            .set(self.assign_me_requests.get() + 1);
+        self.request_member_action(mr, accounts, MemberAction::Assign, cx);
+    }
+
+    /// MR-tab "Add me as reviewer" (TS `GITLAB_ADD_REVIEWER`, same "me"
+    /// sentinel): adds the owning account's current user as reviewer.
+    pub fn add_me_reviewer(
+        &mut self,
+        mr: &MergeRequest,
+        accounts: &AccountsStore,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_reviewer_requests
+            .set(self.add_reviewer_requests.get() + 1);
+        self.request_member_action(mr, accounts, MemberAction::AddReviewer, cx);
+    }
+
+    /// Shared tail of [`Self::assign_me`]/[`Self::add_me_reviewer`]:
+    /// resolve the account + token, then run the write on the background
+    /// executor and refresh on success (TS handlers call
+    /// `pollingService.refresh()` after a successful write). No-ops without
+    /// an active account/token (the TS loop only ever reaches active
+    /// accounts holding a token).
+    fn request_member_action(
+        &mut self,
+        mr: &MergeRequest,
+        accounts: &AccountsStore,
+        action: MemberAction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = accounts.get_by_id(&mr.account_id) else {
+            return;
+        };
+        if !account.is_active {
+            return;
+        }
+        let Some(token) = accounts.token(&mr.account_id) else {
+            return;
+        };
+        let client = GitLabClient::new(&account.instance_url, &token, mr.account_id.clone());
+        let (project_id, iid) = (mr.project_id, mr.iid);
+        cx.spawn(async move |model, cx| {
+            // TS `resolveUserIds` resolves the "me" sentinel through
+            // `client.getCurrentUser()` per action; the core client exposes
+            // the same lookup via `validate_token` (which caches the id).
+            // Unlike the TS handler — which proceeds with an empty id list
+            // when the lookup fails and would wipe the assignee/reviewer
+            // sets — bail out instead.
+            let Some(user) = client.validate_token().await else {
+                return;
+            };
+            let updated = match action {
+                MemberAction::Assign => {
+                    client
+                        .assign_merge_request(project_id, iid, &[user.id])
+                        .await
+                }
+                MemberAction::AddReviewer => {
+                    client
+                        .add_reviewer_to_merge_request(project_id, iid, &[user.id])
+                        .await
+                }
+            };
+            if updated {
+                let _ = model.update(cx, |model, _| model.refresh_now());
+            }
+        })
+        .detach();
+    }
+
+    /// Recomputes the tray status from the current snapshot and the fresh
+    /// dismissed lists, applying it to this model synchronously: the tray
+    /// observes this entity (main.rs), and the engine-side recalculation
+    /// dispatched below only lands on the polling thread — without the
+    /// mirror, the tray (and this tab's re-render) would lag one engine
+    /// event behind the click (TS `recalculateStatus` mutates the shared
+    /// state synchronously).
+    fn recalculate_and_apply_status(&mut self, config: &ConfigStore, cx: &mut Context<Self>) {
+        self.status_recalculations
+            .set(self.status_recalculations.get() + 1);
+        self.polling.recalculate_status();
+        let (dismissed_mrs, dismissed_pipelines) = {
+            let config = config.get();
+            (
+                config.dismissed_mrs.clone(),
+                config.dismissed_pipelines.clone(),
+            )
+        };
+        let snapshot = Arc::clone(&self.snapshot);
+        let status = calculate_status(
+            &snapshot.merge_requests,
+            &snapshot.pipelines,
+            &dismissed_mrs,
+            &dismissed_pipelines,
+        );
+        if status != snapshot.status {
+            let mut next = (*snapshot).clone();
+            next.status = status;
+            self.snapshot = Arc::new(next);
+        }
+        cx.notify();
+    }
+
     /// Latest published radar snapshot.
     pub fn snapshot(&self) -> Arc<RadarSnapshot> {
         Arc::clone(&self.snapshot)
