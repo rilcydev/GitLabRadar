@@ -183,7 +183,7 @@ the source of truth, not this table.
 | Merge Requests | 4 sections: To review, Assigned, Created by me, No reviewer (opt-in); commented-on MRs (opt-in); rows: author avatar, project path, `!iid`, branches source→target, Draft / Conflicts / approvals badges, assignee+reviewer avatars, age |
 | Pipelines | Running/pending with current stage, failed within `failed_pipeline_max_age_h`; row: project, branch, status, source, trigger avatar, jobs grouped by stage |
 | Releases | Watched projects, tag, name, date, deployment status per environment |
-| Untag | MRs without assignee in watched projects, minus `untag_excluded_project_ids`; assign-me action |
+| Untag | Per watched project (minus `untag_excluded_project_ids`): commits ahead of the latest tag — compare default branch vs last tag (`repository/compare`), top 20 commits with dates, "assign me" actions on unassigned/no-reviewer MRs where applicable |
 
 - PO mode: releases grouped by project, project filter, full
   date/time, native GPUI Kit `Markdown` rendering, expandable
