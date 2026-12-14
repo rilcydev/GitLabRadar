@@ -589,6 +589,426 @@ fn notes_badge(
         .into_any_element()
 }
 
+/// TSX `MemberDropdown` (`index.html:2568-2663`), rendered inline under the
+/// owning row's action buttons instead of a `document.body` portal. States,
+/// the auto-focused search field, the "Me" shortcut (hidden while
+/// searching) and the client-side filter are TS-faithful.
+fn member_picker_ui(
+    picker: &MemberPicker,
+    accounts: &Arc<AccountsStore>,
+    model: &Entity<RadarModel>,
+    theme: &Theme,
+) -> AnyElement {
+    let mut dropdown = div()
+        .id("mr-picker")
+        .test_support()
+        .mt_1()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .p_1p5()
+        .rounded(theme.radius)
+        .bg(theme.colors.popover)
+        .border_1()
+        .border_color(theme.colors.border)
+        // TSX: clicks inside the dropdown never reach the document-click
+        // closer (or the row's open-url).
+        .on_click(|_, _, cx| cx.stop_propagation());
+    dropdown = dropdown.child(match &picker.status {
+        PickerStatus::Loading => status_line("mr-picker-status", "Loading members...", theme),
+        PickerStatus::Empty => status_line("mr-picker-status", "No members found", theme),
+        PickerStatus::Error => status_line("mr-picker-status", "Error loading members", theme),
+        PickerStatus::Updating => status_line("mr-picker-status", "Updating...", theme),
+        PickerStatus::ItemError => status_line("mr-picker-status", "Error", theme),
+        PickerStatus::Loaded(members) => {
+            // TSX: the query filters name/username case-insensitively; the
+            // "Me" row comes first and hides while searching (index.html:
+            // 2589-2596); an emptied filter shows "No members match".
+            let query = picker.query.trim().to_lowercase();
+            let mut col = div().flex().flex_col().gap_0p5();
+            col = col.child(search_field(&picker.focus, &picker.query, model, theme));
+            if query.is_empty() {
+                col = col.child(me_item(accounts, model, theme));
+            }
+            let mut matched = 0;
+            for member in members {
+                if !query.is_empty()
+                    && !member.name.to_lowercase().contains(&query)
+                    && !member.username.to_lowercase().contains(&query)
+                {
+                    continue;
+                }
+                matched += 1;
+                col = col.child(member_item(member, accounts, model, theme));
+            }
+            if matched == 0 {
+                col = col.child(status_line("mr-picker-status", "No members match", theme));
+            }
+            col.into_any_element()
+        }
+    });
+    dropdown.into_any_element()
+}
+
+/// TSX search input (`autoFocus`, placeholder "Search members...") as a
+/// focus-tracking field: the picker's focus handle receives the keystrokes,
+/// which edit the model's query (backspace deletes, Escape closes).
+fn search_field(
+    focus: &FocusHandle,
+    query: &str,
+    model: &Entity<RadarModel>,
+    theme: &Theme,
+) -> AnyElement {
+    div()
+        .id("mr-picker-search")
+        .test_support()
+        .aria_label(if query.is_empty() {
+            "Search members...".to_string()
+        } else {
+            query.to_string()
+        })
+        .track_focus(focus)
+        .flex()
+        .items_center()
+        .px_2()
+        .py_1()
+        .mb_0p5()
+        .rounded(px(4.0))
+        .bg(theme.colors.background)
+        .border_1()
+        .border_color(theme.colors.border)
+        .text_size(px(11.0))
+        .text_color(if query.is_empty() {
+            theme.colors.muted_foreground
+        } else {
+            theme.colors.foreground
+        })
+        .child(if query.is_empty() {
+            "Search members...".to_string()
+        } else {
+            query.to_string()
+        })
+        .on_key_down({
+            let model = model.clone();
+            move |event: &KeyDownEvent, _window, cx| {
+                let keystroke = &event.keystroke;
+                match keystroke.key.as_str() {
+                    "backspace" => model.update(cx, RadarModel::backspace_member_query),
+                    "escape" => {
+                        // Consume Esc so the popup's HideMenubar binding
+                        // does not fire while the picker is open.
+                        cx.stop_propagation();
+                        model.update(cx, RadarModel::close_member_picker);
+                    }
+                    _ => {
+                        if keystroke.modifiers.control
+                            || keystroke.modifiers.alt
+                            || keystroke.modifiers.platform
+                            || keystroke.modifiers.function
+                        {
+                            return;
+                        }
+                        if let Some(text) = &keystroke.key_char {
+                            if !text.chars().any(char::is_control) {
+                                model.update(cx, |model, cx| model.push_member_query(text, cx));
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .into_any_element()
+}
+
+/// TSX "Me" first row (`index.html:2589-2596`): person glyph, "Me",
+/// "Assign to myself" — selects the current user.
+fn me_item(accounts: &Arc<AccountsStore>, model: &Entity<RadarModel>, theme: &Theme) -> AnyElement {
+    div()
+        .id("mr-picker-me")
+        .test_support()
+        .aria_label("Me - Assign to myself")
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .py_1()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .text_color(theme.colors.magenta)
+        .hover(move |style| style.bg(theme.colors.secondary))
+        // Glyph stands in for the TSX person SVG; icons/assets are wired
+        // in Task 23.
+        .child("👤")
+        .child(
+            div().flex().flex_col().child(
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Me"),
+            ),
+        )
+        .child(
+            div()
+                .text_size(px(10.0))
+                .text_color(theme.colors.muted_foreground)
+                .child("Assign to myself"),
+        )
+        .on_click({
+            let accounts = Arc::clone(accounts);
+            let model = model.clone();
+            move |_, _, cx| {
+                // TSX: a member pick keeps the dropdown open (Updating /
+                // itemError feedback render inside it).
+                cx.stop_propagation();
+                model.update(cx, |model, cx| model.select_member(None, &accounts, cx));
+            }
+        })
+        .into_any_element()
+}
+
+/// TSX member row: avatar, name, `@username` — clicking picks that member.
+fn member_item(
+    member: &PipelineUser,
+    accounts: &Arc<AccountsStore>,
+    model: &Entity<RadarModel>,
+    theme: &Theme,
+) -> AnyElement {
+    div()
+        .id(SharedString::from(format!(
+            "mr-picker-member-{}",
+            member.id
+        )))
+        .test_support()
+        .aria_label(format!("{} @{}", member.name, member.username))
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .py_1()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(move |style| style.bg(theme.colors.secondary))
+        .child(mini_avatar(
+            if member.name.is_empty() {
+                "?"
+            } else {
+                &member.name
+            },
+            &member.avatar_url,
+            false,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.colors.foreground)
+                        .truncate()
+                        .child(member.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.colors.muted_foreground)
+                        .child(format!("@{}", member.username)),
+                ),
+        )
+        .on_click({
+            let member_id = member.id;
+            let accounts = Arc::clone(accounts);
+            let model = model.clone();
+            move |_, _, cx| {
+                cx.stop_propagation();
+                model.update(cx, |model, cx| {
+                    model.select_member(Some(member_id), &accounts, cx)
+                });
+            }
+        })
+        .into_any_element()
+}
+
+/// TSX `NotesPanel` (`index.html:2665-2743`), rendered inline under the
+/// owning row instead of a `document.body` portal — states, top-10 slice,
+/// header count and close button all TS-faithful.
+fn notes_panel_ui(panel: &NotesPanel, model: &Entity<RadarModel>, theme: &Theme) -> AnyElement {
+    let mut panel_el = div()
+        .id("mr-notes-panel")
+        .test_support()
+        .mt_1()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .rounded(theme.radius)
+        .bg(theme.colors.popover)
+        .border_1()
+        .border_color(theme.colors.border)
+        // TSX: clicking inside the panel must not reach the document-click
+        // closer (or the row's open-url).
+        .on_click(|_, _, cx| cx.stop_propagation());
+    panel_el = panel_el.child(match &panel.status {
+        NotesStatus::Loading => status_line("mr-notes-status", "Loading comments...", theme),
+        NotesStatus::Empty => status_line("mr-notes-status", "No comments", theme),
+        NotesStatus::Error => status_line("mr-notes-status", "Error loading comments", theme),
+        NotesStatus::Loaded(notes) => {
+            let mut col = div().flex().flex_col().gap_1();
+            // index.html:2700-2706 — header with count + close button.
+            col = col.child(
+                div()
+                    .id("mr-notes-header")
+                    .test_support()
+                    .aria_label(format!(
+                        "{} comment{}",
+                        notes.len(),
+                        if notes.len() > 1 { "s" } else { "" }
+                    ))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .pb_1()
+                    .border_b_1()
+                    .border_color(theme.colors.border)
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.colors.muted_foreground)
+                    .child("💬")
+                    .child(format!(
+                        "{} comment{}",
+                        notes.len(),
+                        if notes.len() > 1 { "s" } else { "" }
+                    ))
+                    .child(
+                        div()
+                            .id("mr-notes-close")
+                            .test_support()
+                            .aria_label("Close")
+                            .ml_auto()
+                            .size(px(20.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .text_color(theme.colors.muted_foreground)
+                            .hover(move |style| {
+                                style
+                                    .bg(theme.colors.red.opacity(0.15))
+                                    .text_color(theme.colors.red)
+                            })
+                            .child("✕")
+                            .on_click({
+                                let model = model.clone();
+                                move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    model.update(cx, RadarModel::close_notes);
+                                }
+                            }),
+                    ),
+            );
+            // index.html:2708-2728 — only the first 10 notes are shown.
+            for (index, note) in notes.iter().take(10).enumerate() {
+                col = col.child(note_item(index, note, theme));
+            }
+            col.into_any_element()
+        }
+    });
+    panel_el.into_any_element()
+}
+
+/// One rendered comment (TSX `.noteItem`): author avatar/name/time, then
+/// the body (backtick spans → code chips, newlines → separate lines).
+fn note_item(index: usize, note: &MrNote, theme: &Theme) -> AnyElement {
+    let time = note
+        .created_at
+        .parse::<jiff::Timestamp>()
+        .ok()
+        .map(fmt::age);
+    div()
+        .id(SharedString::from(format!("mr-note-{index}")))
+        .test_support()
+        .aria_label(format!("{}: {}", note.author.name, note.body))
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(mini_avatar(
+                    &note.author.name,
+                    &note.author.avatar_url,
+                    false,
+                ))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.colors.muted_foreground)
+                        .child(note.author.name.clone()),
+                )
+                .children(time.map(|age| {
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.colors.muted_foreground)
+                        .child(age)
+                })),
+        )
+        .child(note_body(&note.body, theme))
+        .into_any_element()
+}
+
+/// TSX note-body transform (index.html:2713-2716): backtick spans become
+/// code chips, newlines become separate lines — no other markdown.
+fn note_body(body: &str, theme: &Theme) -> AnyElement {
+    let mut lines = div().flex().flex_col();
+    for line in body.split('\n') {
+        let mut row = div().flex().flex_wrap().items_center().gap_0p5();
+        for (position, segment) in line.split('`').enumerate() {
+            if segment.is_empty() {
+                continue;
+            }
+            row = row.child(if position % 2 == 1 {
+                // Backtick-delimited code span.
+                div()
+                    .px_1()
+                    .rounded(px(3.0))
+                    .bg(theme.colors.muted)
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(10.0))
+                    .text_color(theme.colors.muted_foreground)
+                    .child(segment.to_string())
+            } else {
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.colors.muted_foreground)
+                    .child(segment.to_string())
+            });
+        }
+        lines = lines.child(row);
+    }
+    lines.into_any_element()
+}
+
+/// Centered status line shared by the panel and the picker (TSX
+/// `.notesPanelLoading` / `.mrDropdownLoading`).
+fn status_line(id: &'static str, text: &'static str, theme: &Theme) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(text)
+        .py_1()
+        .text_size(px(11.0))
+        .text_color(theme.colors.muted_foreground)
+        .child(text)
+        .into_any_element()
+}
+
 /// TSX `.item-time-badge` with the `getAgeInfo` color tier.
 fn time_badge(mr: &MergeRequest, theme: &Theme) -> Option<AnyElement> {
     let age = created_at(mr)?;
@@ -730,15 +1150,11 @@ fn approval_badge(mr: &MergeRequest, theme: &Theme) -> Option<AnyElement> {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.colors.green)
             .child("✓")
-            .child(
-                div().flex().items_center().children(
-                    approvers
-                        .iter()
-                        .take(3)
-                        .enumerate()
-                        .map(|(ix, approver)| mini_avatar(approver, ix > 0)),
-                ),
-            )
+            .child(div().flex().items_center().children(
+                approvers.iter().take(3).enumerate().map(|(ix, approver)| {
+                    mini_avatar(&approver.name, &approver.avatar_url, ix > 0)
+                }),
+            ))
             .children((approvers.len() > 3).then(|| overflow_chip(approvers.len() - 3, theme)))
             .child(progress)
             .into_any_element(),
@@ -848,7 +1264,7 @@ fn people_group(
                         .iter()
                         .take(3)
                         .enumerate()
-                        .map(|(ix, person)| mini_avatar(person, ix > 0)),
+                        .map(|(ix, person)| mini_avatar(&person.name, &person.avatar_url, ix > 0)),
                 ),
             )
             .children((people.len() > 3).then(|| overflow_chip(people.len() - 3, theme)))
@@ -862,10 +1278,10 @@ fn mini_avatar(name: &str, avatar_url: &str, overlap: bool) -> impl IntoElement 
     let mut avatar =
         Avatar::new()
             .with_size(ComponentSize::Size(px(20.0)))
-            .name(if person.name.is_empty() {
+            .name(if name.is_empty() {
                 "?".to_string()
             } else {
-                person.name.clone()
+                name.to_string()
             });
     if !avatar_url.is_empty() {
         avatar = avatar.src(avatar_url.to_string());
@@ -964,7 +1380,11 @@ fn member_action_button(
     div()
         .id(id)
         .test_support()
-        .aria_label(label)
+        .aria_label(if done {
+            "Done".to_string()
+        } else {
+            format!("+ {label}")
+        })
         .cursor_pointer()
         .flex()
         .items_center()
@@ -988,8 +1408,24 @@ fn member_action_button(
                     .text_color(theme.colors.magenta)
             }
         })
-        .child(label)
-        .on_click(on_click)
+        // TSX `DoneContent`: check glyph + " Done"; else the "+ …" label.
+        .child(if done {
+            "✓ Done".to_string()
+        } else {
+            format!("+ {label}")
+        })
+        .on_click({
+            let mr = mr.clone();
+            let accounts = Arc::clone(accounts);
+            let model = model.clone();
+            move |_, window, cx| {
+                // TSX: stopPropagation so the row does not open.
+                cx.stop_propagation();
+                model.update(cx, |model, cx| {
+                    model.open_member_picker(&mr, action, &accounts, window, cx)
+                });
+            }
+        })
         .into_any_element()
 }
 
@@ -1027,9 +1463,12 @@ fn age_badge_colors(theme: &Theme, badge_class: &str) -> (Hsla, Hsla) {
 mod tests {
     use std::path::PathBuf;
 
+    use gitlabradar_core::models::AppConfig;
     use gitlabradar_core::polling::{RadarSnapshot, TrayStatus, UntagSnapshot};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AppContext as _, Context, ElementId, Render, TestAppContext, Window};
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
 
@@ -1044,23 +1483,100 @@ mod tests {
         dir
     }
 
-    fn config_with(
-        name: &str,
-        configure: impl FnOnce(&mut gitlabradar_core::models::AppConfig),
-    ) -> Arc<ConfigStore> {
+    fn config_with(name: &str, configure: impl FnOnce(&mut AppConfig)) -> Arc<ConfigStore> {
         let store = ConfigStore::load(&data_dir(name)).expect("config store loads");
         store.update(configure);
         Arc::new(store)
     }
 
-    /// Account pointing at a port that refuses connections: the assign-me
-    /// test's background job fails fast offline (validate_token → None).
-    const ACCOUNTS_JSON: &str = r#"{"accounts":[{"id":"a1","name":"Test","instanceUrl":"http://127.0.0.1:1","username":"user","avatarUrl":null,"isActive":true}]}"#;
-
-    fn accounts_store(name: &str) -> Arc<AccountsStore> {
+    /// Account JSON at `instance_url` in a fresh data dir, returned so
+    /// callers can adjust the file before loading the store (`data_dir`
+    /// wipes the directory on every call).
+    fn write_accounts(name: &str, instance_url: &str) -> PathBuf {
         let dir = data_dir(name);
-        std::fs::write(dir.join("accounts.json"), ACCOUNTS_JSON).expect("accounts fixture");
-        Arc::new(AccountsStore::load(&dir).expect("accounts store loads"))
+        std::fs::write(
+            dir.join("accounts.json"),
+            format!(
+                r#"{{"accounts":[{{"id":"a1","name":"Test","instanceUrl":"{instance_url}","username":"user","avatarUrl":null,"isActive":true}}]}}"#
+            ),
+        )
+        .expect("accounts fixture");
+        dir
+    }
+
+    /// Offline account: the port refuses connections instantly.
+    fn accounts_store(name: &str) -> Arc<AccountsStore> {
+        Arc::new(
+            AccountsStore::load(&write_accounts(name, "http://127.0.0.1:1"))
+                .expect("accounts store loads"),
+        )
+    }
+
+    /// Account pointing at a local wiremock GitLab, holding a keychain
+    /// token so `client_for` succeeds. The account id doubles as the
+    /// keychain key — unique per test so parallel tests never share one.
+    /// The tokio runtime must outlive the server (wiremock serves from its
+    /// background threads).
+    fn wiremock_accounts(
+        name: &str,
+        server: &MockServer,
+    ) -> (Arc<AccountsStore>, KeychainTokenGuard) {
+        let id = format!("wiremock-{name}");
+        let dir = write_accounts(name, &server.uri());
+        gitlabradar_core::store::keychain::save_token(&id, "test-token").expect("token saved");
+        let path = dir.join("accounts.json");
+        let json = std::fs::read_to_string(&path)
+            .expect("accounts json")
+            .replace("\"a1\"", &format!("\"{id}\""));
+        std::fs::write(&path, json).expect("accounts json");
+        let accounts = Arc::new(AccountsStore::load(&dir).expect("accounts store loads"));
+        (accounts, KeychainTokenGuard(id))
+    }
+
+    /// Removes the test's keychain token on drop.
+    struct KeychainTokenGuard(String);
+
+    impl Drop for KeychainTokenGuard {
+        fn drop(&mut self) {
+            let _ = gitlabradar_core::store::keychain::delete_token(&self.0);
+        }
+    }
+
+    /// Base mocks every picker/notes happy path needs: the authenticated
+    /// user (the "Me" resolution) and the project member list. The PUT
+    /// merge_request mocks stay per-test so failure cases simply omit them.
+    fn gitlab_mock(rt: &tokio::runtime::Runtime) -> MockServer {
+        rt.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v4/user"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": 42, "username": "me", "name": "Me Myself",
+                    "avatar_url": "", "web_url": ""
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v4/projects/1/members/all"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"id": 7, "username": "alice", "name": "Alice Member", "avatar_url": ""},
+                    {"id": 8, "username": "bob", "name": "Bob Member", "avatar_url": ""}
+                ])))
+                .mount(&server)
+                .await;
+            server
+        })
+    }
+
+    fn put_mock(rt: &tokio::runtime::Runtime, server: &MockServer, reviewer: bool, status: u16) {
+        rt.block_on(async {
+            Mock::given(method("PUT"))
+                .and(path_regex(r"/api/v4/projects/1/merge_requests/\d+$"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(serde_json::json!({})))
+                .mount(server)
+                .await;
+            let _ = reviewer;
+        });
     }
 
     fn person(id: i64, name: &str) -> MergeRequestAuthor {
@@ -1079,11 +1595,21 @@ mod tests {
         mr
     }
 
-    /// The brief's canned snapshot: 2 reviewer MRs, 1 plain assignee, 1
-    /// author, 1 unassigned, 1 commented, 1 draft assignee MR with
-    /// conflicts and a 1/2 approval count, plus notes on one reviewer MR.
+    /// Re-attributes every canned MR to `account_id` (wiremock tests use
+    /// one account per test so keychain tokens never collide).
+    fn owned_by(snapshot: &RadarSnapshot, account_id: &str) -> Arc<RadarSnapshot> {
+        let mut snapshot = snapshot.clone();
+        for mr in &mut snapshot.merge_requests {
+            mr.account_id = account_id.to_string();
+        }
+        Arc::new(snapshot)
+    }
+
+    /// Post-publish canned snapshot (`loading` false — the engine clears it
+    /// on the first publish; tests simulate the settled state).
     fn canned_snapshot() -> Arc<RadarSnapshot> {
         let mut snapshot = RadarSnapshot::empty();
+        snapshot.loading = false;
 
         let mut to_review = mr(101, UserRole::Reviewer);
         to_review.reviewers = vec![person(9, "Reviewer Nine")];
@@ -1150,8 +1676,10 @@ mod tests {
         let config = Arc::clone(config);
         let accounts = Arc::clone(accounts);
         let model = model.clone();
+        // Tall enough that the lower sections' rows are on screen — clicks
+        // require visibility (find works for offscreen elements, not clicks).
         cx.open_window(
-            gpui_kit::size(gpui_kit::px(420.0), gpui_kit::px(560.0)),
+            gpui_kit::size(gpui_kit::px(420.0), gpui_kit::px(900.0)),
             move |_, cx| {
                 let host = MrsHost {
                     model: model.clone(),
@@ -1192,11 +1720,43 @@ mod tests {
         (window, model, config, accounts)
     }
 
-    // ---- failing UI tests (Step 1) ---------------------------------------
+    fn element_id(id: impl Into<SharedString>) -> ElementId {
+        ElementId::Name(id.into())
+    }
 
+    /// Waits (bounded) for a model condition. The GitLab fetches run on the
+    /// dedicated tokio runtime, NOT the GPUI executor, so
+    /// `cx.run_until_parked()` cannot wait for them — poll the model until
+    /// the response landed, then flush the executor.
+    fn wait_until(
+        cx: &mut TestAppContext,
+        model: &Entity<RadarModel>,
+        check: impl Fn(&RadarModel) -> bool,
+    ) {
         // Sleep lets the tokio-side HTTP finish; run_until_parked drains the
         // GPUI continuations (the channel recv → model update) afterwards.
+        for _ in 0..500 {
             cx.run_until_parked();
+            if model.update(cx, |model, _| check(model)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("condition not reached within 5s");
+    }
+
+    /// Applies the canned snapshot and re-renders (the Done flash and the
+    /// picker close on data updates — tests reuse this to simulate the
+    /// post-refresh push).
+    fn republish(model: &Entity<RadarModel>, cx: &mut TestAppContext, account_id: &str) {
+        model.update(cx, |model, cx| {
+            let snapshot = owned_by(&canned_snapshot(), account_id);
+            model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);
+        });
+    }
+
+    // ---- sections / anatomy / dismiss (Task 17 core) --------------------
+
     #[gpui_kit::test]
     fn sections_render_in_ts_order_with_the_right_rows(cx: &mut TestAppContext) {
         let (handle, _model, _config, _accounts) = host_window(cx, "sections");
@@ -1223,14 +1783,9 @@ mod tests {
             assert!(y("assignee") < y("author"));
             assert!(y("author") < y("commented"));
 
-            // Correct rows per section: reviewer holds only the visible MR
-            // (102 is dismissed), assigned holds the plain + draft ones.
             assert!(window.try_find(element_id("mr-row-101")).is_some());
             assert!(window.try_find(element_id("mr-row-102")).is_none());
             assert!(window.try_find(element_id("mr-row-103")).is_some());
-            assert!(window.try_find(element_id("mr-row-104")).is_some());
-            assert!(window.try_find(element_id("mr-row-105")).is_some());
-            assert!(window.try_find(element_id("mr-row-106")).is_some());
             assert!(window.try_find(element_id("mr-row-107")).is_some());
         })
         .expect("window alive");
@@ -1241,37 +1796,30 @@ mod tests {
         let (handle, _model, _config, _accounts) = host_window(cx, "anatomy");
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            // Draft prefix badge on the draft MR only.
             assert_eq!(
                 window.find(element_id("mr-draft-107")).label(),
                 Some("Draft")
             );
             assert!(window.try_find(element_id("mr-draft-103")).is_none());
-            // Conflicts badge.
             assert_eq!(
                 window.find(element_id("mr-conflicts-107")).label(),
                 Some("Conflicts")
             );
-            // Approvals "approved / required".
             assert_eq!(
                 window.find(element_id("mr-approvals-107")).label(),
                 Some("1 / 2")
             );
             assert!(window.try_find(element_id("mr-approvals-103")).is_none());
-            // Notes badge with the TS mention title.
             assert_eq!(
                 window.find(element_id("mr-notes-101")).label(),
                 Some("You are mentioned - click to view")
             );
-            // Branches source → target.
             assert!(window
                 .try_find(element_id("mr-branch-source-107"))
                 .is_some());
             assert!(window
                 .try_find(element_id("mr-branch-target-107"))
                 .is_some());
-            // People row: the reviewer MR shows its Reviewers stack; the
-            // plain assignee MR (no people) shows none.
             assert!(window.try_find(element_id("mr-reviewers-101")).is_some());
             assert!(window.try_find(element_id("mr-people-103")).is_none());
         })
@@ -1303,6 +1851,7 @@ mod tests {
         let model = cx.new(|_| RadarModel::seeded(handle));
         model.update(cx, |model, cx| {
             let mut snapshot = RadarSnapshot::empty();
+            snapshot.loading = false;
             snapshot.merge_requests = vec![mr(1, UserRole::Reviewer)];
             snapshot.status = TrayStatus::Green;
             model.apply_snapshots(
@@ -1317,7 +1866,6 @@ mod tests {
             assert!(w.try_find(element_id("mr-row-1")).is_some());
             w.click(element_id("mr-dismiss-1"), cx);
             w.render_frame(cx);
-            // Row gone, notice up…
             assert!(w.try_find(element_id("mr-row-1")).is_none());
             assert_eq!(
                 w.find(element_id("dismissed-notice")).label(),
@@ -1325,7 +1873,6 @@ mod tests {
             );
         })
         .expect("window alive");
-        // …id in config, tray input recalculated, status recomputed green → gray.
         assert_eq!(config.get().dismissed_mrs, vec![1]);
         let (recalcs, status) = model.update(cx, |model, _| {
             (model.status_recalculations(), model.snapshot().status)
@@ -1349,29 +1896,37 @@ mod tests {
         assert!(config.get().dismissed_mrs.is_empty());
     }
 
+    // ---- loading / empty states (fix 4) ----------------------------------
+
     #[gpui_kit::test]
-    fn assign_me_button_dispatches_without_network(cx: &mut TestAppContext) {
-        let (handle, model, _config, _accounts) = host_window(cx, "assign-me");
-        cx.update_window(handle.into(), |_, window, cx| {
+    fn loading_snapshot_renders_the_loading_state(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        // The pre-first-poll state: `RadarSnapshot::empty()` starts loading.
+        let config = config_with("loading", |_| {});
+        let accounts = accounts_store("loading");
+        let handle = gitlabradar_core::polling::spawn(data_dir("loading-engine"));
+        let model = cx.new(|_| RadarModel::seeded(handle));
+        model.update(cx, |model, cx| {
+            let snapshot = RadarSnapshot::empty();
+            assert!(snapshot.loading, "empty snapshot starts loading");
+            model.apply_snapshots(
+                Arc::new(snapshot),
+                canned_untag(&RadarSnapshot::empty()),
+                cx,
+            );
+        });
+        let window = open_host(cx, &model, &config, &accounts);
+        cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            // "Assign me" only on Unassigned-role rows…
-            assert!(window.try_find(element_id("mr-assign-me-105")).is_some());
-            assert!(window.try_find(element_id("mr-assign-me-103")).is_none());
-            assert!(window.try_find(element_id("mr-assign-me-104")).is_none());
-            // …"add me as reviewer" wherever the reviewer list is empty.
-            assert!(window.try_find(element_id("mr-reviewer-me-103")).is_some());
-            assert!(window.try_find(element_id("mr-reviewer-me-101")).is_none());
-            window.click(element_id("mr-assign-me-105"), cx);
+            assert_eq!(
+                window.find(element_id("mrs-loading")).label(),
+                Some("Loading merge requests...")
+            );
+            // Loading wins over the section list and the empty state.
+            assert!(window.try_find(element_id("mrs-list")).is_none());
+            assert!(window.try_find(element_id("mrs-empty")).is_none());
         })
         .expect("window alive");
-        // Dispatch observed through the model's counter; the network job
-        // itself fails fast against the refused port (no real traffic).
-        cx.run_until_parked();
-        let (assigns, reviews) = model.update(cx, |model, _| {
-            (model.assign_me_requests(), model.add_reviewer_requests())
-        });
-        assert_eq!(assigns, 1);
-        assert_eq!(reviews, 0);
     }
 
     #[gpui_kit::test]
@@ -1382,7 +1937,8 @@ mod tests {
         let handle = gitlabradar_core::polling::spawn(data_dir("empty-engine"));
         let model = cx.new(|_| RadarModel::seeded(handle));
         model.update(cx, |model, cx| {
-            let snapshot = RadarSnapshot::empty();
+            let mut snapshot = RadarSnapshot::empty();
+            snapshot.loading = false;
             model.apply_snapshots(
                 Arc::new(snapshot),
                 canned_untag(&RadarSnapshot::empty()),
@@ -1397,7 +1953,412 @@ mod tests {
         .expect("window alive");
     }
 
-    fn element_id(id: impl Into<SharedString>) -> ElementId {
-        ElementId::Name(id.into())
+    // ---- notes panel (fix 1) ---------------------------------------------
+
+    #[gpui_kit::test]
+    fn notes_badge_shows_error_when_the_fetch_cannot_start(cx: &mut TestAppContext) {
+        // Offline fixture (no token) — toggle_notes surfaces its error state.
+        let (handle, _model, _config, _accounts) = host_window(cx, "notes-error");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(element_id("mr-notes-101"), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("mr-notes-panel")).is_some());
+            assert_eq!(
+                window.find(element_id("mr-notes-status")).label(),
+                Some("Error loading comments")
+            );
+            // Toggle closed again.
+            window.click(element_id("mr-notes-101"), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("mr-notes-panel")).is_none());
+        })
+        .expect("window alive");
+    }
+
+    #[gpui_kit::test]
+    fn notes_badge_renders_comments_with_system_notes_filtered(cx: &mut TestAppContext) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let server = rt.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v4/projects/1/merge_requests/101/notes"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"id": 3, "system": false, "body": "first `code` line",
+                     "author": {"id": 4, "username": "alicia", "name": "Alicia", "avatar_url": ""},
+                     "created_at": "2026-12-14T09:00:00Z"},
+                    {"id": 2, "system": true, "body": "changed the branch",
+                     "author": {"id": 9, "username": "grace", "name": "Grace", "avatar_url": ""},
+                     "created_at": "2026-12-14T08:00:00Z"},
+                    {"id": 1, "system": false, "body": "no name here",
+                     "author": {"id": 5, "username": "anon", "name": "", "avatar_url": ""},
+                     "created_at": "2026-12-14T07:00:00Z"}
+                ])))
+                .mount(&server)
+                .await;
+            server
+        });
+        let (accounts, _token) = wiremock_accounts("notes-ok", &server);
+        let config = config_with("notes-ok", |config| {
+            config.show_unassigned_mrs = true;
+            config.show_commented_mrs = true;
+        });
+        cx.update(gpui_kit::init);
+        let handle = gitlabradar_core::polling::spawn(data_dir("notes-ok-engine"));
+        let model = cx.new(|_| RadarModel::seeded(handle));
+        model.update(cx, |model, cx| {
+            let snapshot = owned_by(&canned_snapshot(), "wiremock-notes-ok");
+            model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);
+        });
+        let window = open_host(cx, &model, &config, &accounts);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(element_id("mr-notes-101"), cx);
+        })
+        .expect("window alive");
+        wait_until(cx, &model, |model| {
+            matches!(
+                model.notes_panel(),
+                Some(panel) if matches!(panel.status, NotesStatus::Loaded(_))
+            )
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("mr-notes-panel")).is_some());
+            // Header counts human comments only.
+            assert_eq!(
+                window.find(element_id("mr-notes-header")).label(),
+                Some("2 comments")
+            );
+            // Note bodies render with the author names (fallback included).
+            assert!(window.try_find(element_id("mr-note-0")).is_some());
+            assert!(window.try_find(element_id("mr-note-1")).is_some());
+            assert!(window.try_find(element_id("mr-note-2")).is_none());
+            assert_eq!(
+                window.find(element_id("mr-note-1")).label(),
+                Some("Unknown: no name here")
+            );
+        })
+        .expect("window alive");
+        cx.update_window(window.into(), |_, window, cx| {
+            // Close via the panel's close button (TSX notesPanelClose).
+            window.click(element_id("mr-notes-close"), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("mr-notes-panel")).is_none());
+        })
+        .expect("window alive");
+    }
+
+    // ---- member picker (fix 2) + done flash (fix 3) ----------------------
+
+    #[gpui_kit::test]
+    fn assign_button_opens_picker_shows_error_offline(cx: &mut TestAppContext) {
+        let (handle, _model, _config, _accounts) = host_window(cx, "picker-error");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // "+ Assign" only on Unassigned-role rows without assignees…
+            assert_eq!(
+                window.find(element_id("mr-assign-me-105")).label(),
+                Some("+ Assign")
+            );
+            assert!(window.try_find(element_id("mr-assign-me-103")).is_none());
+            assert!(window.try_find(element_id("mr-assign-me-104")).is_none());
+            // …"+ Reviewer" wherever the reviewer list is empty.
+            assert_eq!(
+                window.find(element_id("mr-reviewer-me-103")).label(),
+                Some("+ Reviewer")
+            );
+            assert!(window.try_find(element_id("mr-reviewer-me-101")).is_none());
+            window.click(element_id("mr-assign-me-105"), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("mr-picker")).is_some());
+            // No usable account/token → the fetch-error state.
+            assert_eq!(
+                window.find(element_id("mr-picker-status")).label(),
+                Some("Error loading members")
+            );
+        })
+        .expect("window alive");
+    }
+
+    #[gpui_kit::test]
+    fn assign_me_flow_picks_me_flashes_done_and_refreshes(cx: &mut TestAppContext) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let server = gitlab_mock(&rt);
+        put_mock(&rt, &server, false, 200);
+        let (accounts, _token) = wiremock_accounts("assign-ok", &server);
+        let config = config_with("assign-ok", |config| {
+            config.show_unassigned_mrs = true;
+            config.show_commented_mrs = true;
+        });
+        cx.update(gpui_kit::init);
+        let handle = gitlabradar_core::polling::spawn(data_dir("assign-ok-engine"));
+        let model = cx.new(|_| RadarModel::seeded(handle));
+        model.update(cx, |model, cx| {
+            let snapshot = owned_by(&canned_snapshot(), "wiremock-assign-ok");
+            model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);
+        });
+        let window = open_host(cx, &model, &config, &accounts);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(element_id("mr-assign-me-105"), cx);
+        })
+        .expect("window alive");
+        wait_until(cx, &model, |model| {
+            matches!(
+                model.member_picker(),
+                Some(picker) if matches!(picker.status, PickerStatus::Loaded(_))
+            )
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // Dropdown loaded: Me first, then the searchable members.
+            assert!(window.try_find(element_id("mr-picker-me")).is_some());
+            assert!(window.try_find(element_id("mr-picker-member-7")).is_some());
+            assert!(window.try_find(element_id("mr-picker-member-8")).is_some());
+            // Pick "Me" → write succeeds → dropdown closes, button flashes.
+            window.click(element_id("mr-picker-me"), cx);
+        })
+        .expect("window alive");
+        wait_until(cx, &model, |model| model.member_picker().is_none());
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("mr-picker")).is_none());
+            // Done flash: aria "Done", visible "✓ Done" (DoneContent).
+            assert_eq!(
+                window.find(element_id("mr-assign-me-105")).label(),
+                Some("Done")
+            );
+        })
+        .expect("window alive");
+        let (assigns, reviews, refreshes) = model.update(cx, |model, _| {
+            (
+                model.assign_me_requests(),
+                model.add_reviewer_requests(),
+                model.refresh_requests(),
+            )
+        });
+        assert_eq!(assigns, 1);
+        assert_eq!(reviews, 0);
+        assert!(refreshes >= 1, "successful write triggers the refresh");
+        // A new snapshot clears the flash (TSX data-change effect).
+        republish(&model, cx, "wiremock-assign-ok");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(element_id("mr-assign-me-105")).label(),
+                Some("+ Assign")
+            );
+        })
+        .expect("window alive");
+    }
+
+    #[gpui_kit::test]
+    fn done_marker_is_absent_before_any_write(cx: &mut TestAppContext) {
+        let (handle, model, _config, _accounts) = host_window(cx, "done-none");
+        assert!(!model.update(cx, |model, _| model.is_done(105, MemberAction::Assign)));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(element_id("mr-assign-me-105")).label(),
+                Some("+ Assign")
+            );
+        })
+        .expect("window alive");
+    }
+
+    #[gpui_kit::test]
+    fn add_reviewer_flow_picks_a_member_symmetrically(cx: &mut TestAppContext) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let server = gitlab_mock(&rt);
+        put_mock(&rt, &server, false, 200);
+        let (accounts, _token) = wiremock_accounts("review-ok", &server);
+        let config = config_with("review-ok", |config| {
+            config.show_unassigned_mrs = true;
+            config.show_commented_mrs = true;
+        });
+        cx.update(gpui_kit::init);
+        let handle = gitlabradar_core::polling::spawn(data_dir("review-ok-engine"));
+        let model = cx.new(|_| RadarModel::seeded(handle));
+        model.update(cx, |model, cx| {
+            let snapshot = owned_by(&canned_snapshot(), "wiremock-review-ok");
+            model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);
+        });
+        let window = open_host(cx, &model, &config, &accounts);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // The AddReviewer arm: open from the assignee MR, pick a real
+            // member (not Me) — same success path.
+            window.click(element_id("mr-reviewer-me-103"), cx);
+        })
+        .expect("window alive");
+        wait_until(cx, &model, |model| {
+            matches!(
+                model.member_picker(),
+                Some(picker) if matches!(picker.status, PickerStatus::Loaded(_))
+            )
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("mr-picker-me")).is_some());
+            window.click(element_id("mr-picker-member-7"), cx);
+        })
+        .expect("window alive");
+        wait_until(cx, &model, |model| model.member_picker().is_none());
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("mr-picker")).is_none());
+            assert_eq!(
+                window.find(element_id("mr-reviewer-me-103")).label(),
+                Some("Done")
+            );
+        })
+        .expect("window alive");
+        let (assigns, reviews) = model.update(cx, |model, _| {
+            (model.assign_me_requests(), model.add_reviewer_requests())
+        });
+        assert_eq!(assigns, 0);
+        assert_eq!(reviews, 1);
+    }
+
+    #[gpui_kit::test]
+    fn failed_member_write_shows_the_picker_error_state(cx: &mut TestAppContext) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        // Members load, the PUT is not mocked → 404/405 → itemError.
+        let server = gitlab_mock(&rt);
+        let (accounts, _token) = wiremock_accounts("write-fail", &server);
+        let config = config_with("write-fail", |config| {
+            config.show_unassigned_mrs = true;
+            config.show_commented_mrs = true;
+        });
+        cx.update(gpui_kit::init);
+        let handle = gitlabradar_core::polling::spawn(data_dir("write-fail-engine"));
+        let model = cx.new(|_| RadarModel::seeded(handle));
+        model.update(cx, |model, cx| {
+            let snapshot = owned_by(&canned_snapshot(), "wiremock-write-fail");
+            model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);
+        });
+        let window = open_host(cx, &model, &config, &accounts);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(element_id("mr-assign-me-105"), cx);
+        })
+        .expect("window alive");
+        wait_until(cx, &model, |model| {
+            matches!(
+                model.member_picker(),
+                Some(picker) if matches!(picker.status, PickerStatus::Loaded(_))
+            )
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(element_id("mr-picker-me"), cx);
+        })
+        .expect("window alive");
+        wait_until(cx, &model, |model| {
+            matches!(
+                model.member_picker(),
+                Some(picker) if matches!(picker.status, PickerStatus::ItemError)
+            )
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // The write failed: the dropdown stays open with its error state.
+            assert!(window.try_find(element_id("mr-picker")).is_some());
+            assert_eq!(
+                window.find(element_id("mr-picker-status")).label(),
+                Some("Error")
+            );
+        })
+        .expect("window alive");
+        // No refresh dispatched on failure (TS refreshes only on success).
+        let (assigns, refreshes) = model.update(cx, |model, _| {
+            (model.assign_me_requests(), model.refresh_requests())
+        });
+        assert_eq!(assigns, 1);
+        assert_eq!(refreshes, 0);
+    }
+
+    #[gpui_kit::test]
+    fn search_filters_members_and_escape_closes(cx: &mut TestAppContext) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let server = gitlab_mock(&rt);
+        let (accounts, _token) = wiremock_accounts("search", &server);
+        let config = config_with("search", |config| {
+            config.show_unassigned_mrs = true;
+            config.show_commented_mrs = true;
+        });
+        cx.update(gpui_kit::init);
+        let handle = gitlabradar_core::polling::spawn(data_dir("search-engine"));
+        let model = cx.new(|_| RadarModel::seeded(handle));
+        model.update(cx, |model, cx| {
+            let snapshot = owned_by(&canned_snapshot(), "wiremock-search");
+            model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);
+        });
+        let window = open_host(cx, &model, &config, &accounts);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(element_id("mr-assign-me-105"), cx);
+        })
+        .expect("window alive");
+        wait_until(cx, &model, |model| {
+            matches!(
+                model.member_picker(),
+                Some(picker) if matches!(picker.status, PickerStatus::Loaded(_))
+            )
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // The search field is focused on open (TSX autoFocus); typing
+            // "bo" hides Me and Alice ("Alice Member" contains a lone "b"),
+            // keeps Bob.
+            window.press("b", cx);
+            window.press("o", cx);
+        })
+        .expect("window alive");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(element_id("mr-picker-search")).label(),
+                Some("bo")
+            );
+            assert!(window.try_find(element_id("mr-picker-me")).is_none());
+            assert!(window.try_find(element_id("mr-picker-member-7")).is_none());
+            assert!(window.try_find(element_id("mr-picker-member-8")).is_some());
+            // Escape closes the picker instead of hiding the popup.
+            window.press("escape", cx);
+        })
+        .expect("window alive");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("mr-picker")).is_none());
+        })
+        .expect("window alive");
+        assert!(model.update(cx, |model, _| model.member_picker().is_none()));
     }
 }

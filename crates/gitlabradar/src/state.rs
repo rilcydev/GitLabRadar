@@ -234,31 +234,184 @@ impl RadarModel {
         accounts: &AccountsStore,
         cx: &mut Context<Self>,
     ) {
-        self.assign_me_requests
-            .set(self.assign_me_requests.get() + 1);
-        self.request_member_action(mr, accounts, MemberAction::Assign, cx);
+        let Some(picker) = &self.member_picker else {
+            return;
+        };
+        // TSX `handleSelectMember` only ever runs off a rendered dropdown.
+        if !matches!(
+            picker.status,
+            PickerStatus::Loaded(_) | PickerStatus::ItemError
+        ) {
+            return;
+        }
+        let (mr_id, project_id, mr_iid, account_id, action) = (
+            picker.mr_id,
+            picker.project_id,
+            picker.mr_iid,
+            picker.account_id.clone(),
+            picker.action,
+        );
+        self.member_picker
+            .as_mut()
+            .expect("picker checked above")
+            .status = PickerStatus::Updating;
+        let counter = match action {
+            MemberAction::Assign => &self.assign_me_requests,
+            MemberAction::AddReviewer => &self.add_reviewer_requests,
+        };
+        counter.set(counter.get() + 1);
+        cx.notify();
+
+        let Some(client) = client_for(accounts, &account_id) else {
+            self.member_picker_failed(project_id, mr_iid, action, cx);
+            return;
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        GITLAB_RUNTIME.spawn(async move {
+            // Unlike the TS handler — which proceeds with an empty id list
+            // when the "me" lookup fails and would wipe the assignee/
+            // reviewer set — bail into the error state instead.
+            let resolved = match member_id {
+                Some(id) => Some(id),
+                None => client.validate_token().await.map(|user| user.id),
+            };
+            // `None` outcome = the "me" lookup failed: error feedback
+            // instead of the TS's empty-id write that would wipe the list.
+            let outcome = match resolved {
+                Some(id) => Some(match action {
+                    MemberAction::Assign => {
+                        client.assign_merge_request(project_id, mr_iid, &[id]).await
+                    }
+                    MemberAction::AddReviewer => {
+                        client
+                            .add_reviewer_to_merge_request(project_id, mr_iid, &[id])
+                            .await
+                    }
+                }),
+                None => None,
+            };
+            let _ = tx.send(outcome).await;
+        });
+        cx.spawn(async move |model, cx| {
+            let Ok(outcome) = rx.recv().await else {
+                return;
+            };
+            let _ = model.update(cx, |model, cx| match outcome {
+                Some(true) => {
+                    model.member_picker = None;
+                    model.done_actions.insert((mr_id, action));
+                    // TSX: `setTimeout(() => setDoneActions(...), 1000)`-style
+                    // clear — here after 1s, and also on the next snapshot
+                    // (apply_snapshots) like the TSX data-change effect.
+                    cx.spawn(async move |model, cx| {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        let _ = model.update(cx, |model, cx| {
+                            if model.done_actions.remove(&(mr_id, action)) {
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                    model.refresh_now();
+                    cx.notify();
+                }
+                _ => model.member_picker_failed(project_id, mr_iid, action, cx),
+            });
+        })
+        .detach();
     }
 
-    /// MR-tab "Add me as reviewer" (TS `GITLAB_ADD_REVIEWER`, same "me"
-    /// sentinel): adds the owning account's current user as reviewer.
-    pub fn add_me_reviewer(
+    /// Picker failure tail: show the error state and auto-close after 2s
+    /// (TSX `itemError` + `setTimeout(…, 2000)`).
+    fn member_picker_failed(
+        &mut self,
+        project_id: i64,
+        mr_iid: i64,
+        action: MemberAction,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(picker) = &mut self.member_picker {
+            if picker.project_id == project_id && picker.mr_iid == mr_iid && picker.action == action
+            {
+                picker.status = PickerStatus::ItemError;
+            }
+        }
+        schedule_member_picker_close(project_id, mr_iid, action, cx);
+        cx.notify();
+    }
+
+    /// Opens the floating comments panel for one MR (TSX `handleToggleNotes`):
+    /// toggles closed when already open for it, otherwise opens with the
+    /// loading state and fetches — the TS refetches on every open. Toggling
+    /// notes also closes the member picker (TSX `setDropdown(null)`).
+    pub fn toggle_notes(
         &mut self,
         mr: &MergeRequest,
         accounts: &AccountsStore,
         cx: &mut Context<Self>,
     ) {
-        self.add_reviewer_requests
-            .set(self.add_reviewer_requests.get() + 1);
-        self.request_member_action(mr, accounts, MemberAction::AddReviewer, cx);
+        let toggled_closed = matches!(&self.notes_panel, Some(panel)
+            if panel.project_id == mr.project_id && panel.mr_iid == mr.iid);
+        if toggled_closed {
+            self.notes_panel = None;
+            cx.notify();
+            return;
+        }
+        self.member_picker = None;
+        self.notes_panel = Some(NotesPanel {
+            project_id: mr.project_id,
+            mr_iid: mr.iid,
+            status: NotesStatus::Loading,
+        });
+        cx.notify();
+        let Some(client) = client_for(accounts, &mr.account_id) else {
+            if let Some(panel) = &mut self.notes_panel {
+                panel.status = NotesStatus::Error;
+            }
+            cx.notify();
+            return;
+        };
+        let (project_id, mr_iid) = (mr.project_id, mr.iid);
+        // The HTTP call runs on the tokio runtime (reqwest needs one; GPUI's
+        // executor is not one), the result comes back over a channel.
+        let (tx, rx) = async_channel::bounded(1);
+        GITLAB_RUNTIME.spawn(async move {
+            let _ = tx.send(client.mr_notes(project_id, mr_iid).await).await;
+        });
+        cx.spawn(async move |model, cx| {
+            let Ok(fetched) = rx.recv().await else {
+                return;
+            };
+            // TSX: the panel flips to loaded only if it still shows this MR.
+            let _ = model.update(cx, |model, cx| {
+                if let Some(panel) = &mut model.notes_panel {
+                    if panel.project_id == project_id && panel.mr_iid == mr_iid {
+                        panel.status = match fetched {
+                            Ok(notes) if notes.is_empty() => NotesStatus::Empty,
+                            Ok(notes) => NotesStatus::Loaded(notes),
+                            Err(_) => NotesStatus::Error,
+                        };
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
-    /// Shared tail of [`Self::assign_me`]/[`Self::add_me_reviewer`]:
-    /// resolve the account + token, then run the write on the background
-    /// executor and refresh on success (TS handlers call
-    /// `pollingService.refresh()` after a successful write). No-ops without
-    /// an active account/token (the TS loop only ever reaches active
-    /// accounts holding a token).
-    fn request_member_action(
+    /// Closes the comments panel (TSX panel close button).
+    pub fn close_notes(&mut self, cx: &mut Context<Self>) {
+        if self.notes_panel.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Opens the assign/reviewer member picker (TSX `handleAction`): loads
+    /// the project's members fresh on every open, shows the empty state
+    /// (auto-closed after 2s) or the error state on failure. Clicking the
+    /// action button does not close an open notes panel (TSX
+    /// `handleAction` only sets the dropdown).
+    pub fn open_member_picker(
         &mut self,
         mr: &MergeRequest,
         action: MemberAction,
@@ -511,11 +664,32 @@ pub async fn pump(
     }
 }
 
-/// The two MR-tab member actions, differing only in the endpoint called.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MemberAction {
-    Assign,
-    AddReviewer,
+/// Dedicated tokio runtime for the model's one-off GitLab calls: reqwest
+/// needs a tokio reactor, which GPUI's own async executor is not — the
+/// polling engine runs its own runtime thread for the same reason. Created
+/// on first use, shared by every panel/picker/write fetch; results cross
+/// back to the GPUI executor over channels.
+static GITLAB_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime for GitLab calls")
+});
+
+/// One-off authenticated client for an account, or `None` without an active
+/// account/token (the TS handlers skip exactly those in their account
+/// loops).
+fn client_for(accounts: &AccountsStore, account_id: &str) -> Option<GitLabClient> {
+    let account = accounts.get_by_id(account_id)?;
+    if !account.is_active {
+        return None;
+    }
+    let token = accounts.token(account_id)?;
+    Some(GitLabClient::new(
+        &account.instance_url,
+        &token,
+        account_id.to_string(),
+    ))
 }
 
 /// Auto-closes an empty/failed picker after 2s if nothing else happened to
