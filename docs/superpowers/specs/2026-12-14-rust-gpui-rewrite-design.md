@@ -17,8 +17,11 @@ design replaces the entire runtime with native Rust:
   macOS-first.
 - **GPUI Kit** (longbridge/gpui-kit) — 75+ component library on GPUI
   (virtual lists, native Markdown, forms, headless UI tests).
+  Current release `1.0.0` pins `gpui =0.3.0` exactly.
 - **tray-host-gpui** (kkkqkx123/gui-tray) — status-item/tray adapter
   carrying GPUI actions; prior art exists (agy-swap, starlink-tray).
+  Not published on crates.io: consumed as a git dependency pinned to
+  a commit.
 
 Supporting cast: `reqwest` + `serde` for the GitLab REST API,
 `security-framework` for real Keychain storage, `mac-notification-sys`
@@ -252,8 +255,8 @@ today) — `install.sh` handles upgrades.
 
 | Risk | Mitigation |
 |---|---|
-| `tray-host-gpui` v0.1, young | Pin exact versions; fallback to `tray-icon` 0.20 + objc2 bridge (~200 LOC) if it stalls |
-| GPUI API churn | Track the GPUI version pinned by the gpui-kit release, never gpui main |
+| `gui-tray` (tray-core/tray-host-gpui) unpublished, young | Git dependency pinned to commit, vendored into review scope; fallback to `tray-icon` 0.20 + objc2 bridge (~200 LOC) if it stalls |
+| GPUI API churn | gpui-kit pins its matching GPUI release (1.0.0 → `gpui =0.3.0`); we follow that pin, never gpui main |
 | Status-item anchoring | Known pattern (agy-swap, starlink-tray); objc2 frame read as fallback |
 | Unsigned app + notifications | Bundle id unchanged; same Gatekeeper path as today |
 | Scope volume (~10–15k LOC Rust) | Implementation plan slices deliverable-by-deliverable, core first, UI parity per tab |
