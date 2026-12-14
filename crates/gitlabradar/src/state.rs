@@ -709,7 +709,10 @@ fn schedule_member_picker_close(
                     if picker.project_id == project_id
                         && picker.mr_iid == mr_iid
                         && picker.action == action
-                        && matches!(picker.status, PickerStatus::Empty | PickerStatus::ItemError)
+                        && matches!(
+                            picker.status,
+                            PickerStatus::Empty | PickerStatus::Error | PickerStatus::ItemError
+                        )
             );
             if close {
                 model.member_picker = None;

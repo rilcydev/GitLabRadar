@@ -2057,7 +2057,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn assign_button_opens_picker_shows_error_offline(cx: &mut TestAppContext) {
-        let (handle, _model, _config, _accounts) = host_window(cx, "picker-error");
+        let (handle, model, _config, _accounts) = host_window(cx, "picker-error");
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             // "+ Assign" only on Unassigned-role rows without assignees…
@@ -2083,6 +2083,18 @@ mod tests {
             );
         })
         .expect("window alive");
+        // The fetch-error state auto-closes after the 2s timer (TSX
+        // setTimeout), exactly like the empty and itemError states. The
+        // test executor's timers are virtual — advance the clock to fire.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("mr-picker")).is_none());
+        })
+        .expect("window alive");
+        assert!(model.update(cx, |model, _| model.member_picker().is_none()));
     }
 
     #[gpui_kit::test]
