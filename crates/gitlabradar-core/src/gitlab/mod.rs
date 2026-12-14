@@ -19,6 +19,8 @@ use serde::Serialize;
 
 use crate::models::GitLabUser;
 use crate::CoreResult;
+/// Merge-request endpoints (Task 6): scopes, dedup, unassigned, commented.
+pub mod mrs;
 
 /// Query parameters for [`GitLabClient::get_json`], borrowed at the call site:
 /// `&[("scope".into(), "all".into())]`. Both key and value are `Cow<str>` so
