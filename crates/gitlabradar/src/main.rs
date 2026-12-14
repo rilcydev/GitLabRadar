@@ -11,8 +11,10 @@ use std::time::Duration;
 
 use gitlabradar::single_instance::{self, Instance};
 use gitlabradar::state::{AppState, AppStores, RadarModel};
+use gitlabradar::tray::{TrayCallbacks, TrayController, TrayGlobal};
 use gitlabradar_core::migrate::migrate_if_needed;
 use gitlabradar_core::models::Theme as CoreTheme;
+use gitlabradar_core::polling::TrayStatus;
 use gitlabradar_core::store::{AccountsStore, ConfigStore};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, AppContext as _};
@@ -24,6 +26,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("--smoke") => smoke(),
+        Some("--smoke-tray") => smoke_tray(),
         _ => run(),
     }
 }
@@ -57,6 +60,69 @@ fn smoke() -> ExitCode {
         .detach();
         cx.spawn(async |cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    ExitCode::SUCCESS
+}
+
+/// `--smoke-tray`: the full boot (hermetic temp data dir — no real data,
+/// lock or network) plus the tray, flipping the status gray → green one
+/// second in so the icon swap is observable, then quitting (3 s, override
+/// with `GITLABRADAR_SMOKE_SECS`). Temporary gate, removed in Task 24.
+fn smoke_tray() -> ExitCode {
+    let data_dir =
+        std::env::temp_dir().join(format!("gitlabradar-smoke-tray-{}", std::process::id()));
+    if let Err(err) = std::fs::create_dir_all(&data_dir) {
+        eprintln!("gitlabradar: cannot create {}: {err}", data_dir.display());
+        return ExitCode::FAILURE;
+    }
+    let config = Arc::new(ConfigStore::load(&data_dir).expect("config store loads"));
+    let accounts = Arc::new(AccountsStore::load(&data_dir).expect("accounts store loads"));
+    let pings = match single_instance::acquire(&data_dir) {
+        Ok(Instance::Primary(primary)) => primary,
+        _ => {
+            eprintln!("gitlabradar: smoke-tray could not claim the instance lock");
+            return ExitCode::FAILURE;
+        }
+    };
+    let polling = gitlabradar_core::polling::spawn_with(Arc::clone(&accounts), Arc::clone(&config));
+    let seconds: u64 = std::env::var("GITLABRADAR_SMOKE_SECS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(3);
+
+    gpui_kit::application().run(move |cx| {
+        gpui_kit::init(cx);
+
+        let model = cx.new(|cx| RadarModel::new(polling, cx));
+        cx.set_global(AppState {
+            stores: AppStores { config, accounts },
+            model,
+            pings,
+        });
+        mount_tray(cx);
+
+        // One second in: force a green snapshot through the model so the
+        // observe → set_status chain visibly swaps the icon.
+        let model = cx.global::<AppState>().model.clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            cx.update(|cx| {
+                model.update(cx, |model, cx| {
+                    let mut snapshot = (*model.snapshot()).clone();
+                    snapshot.status = TrayStatus::Green;
+                    model.apply_snapshots(Arc::new(snapshot), model.untag(), cx);
+                });
+            });
+        })
+        .detach();
+
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(seconds))
+                .await;
             cx.update(|cx| cx.quit());
         })
         .detach();
@@ -106,11 +172,61 @@ fn run() -> ExitCode {
             pings,
         });
 
-        // Task 14: mount_tray(cx) — tray icon fed by cx.global::<AppState>().model.
+        mount_tray(cx);
         // Task 15: mount_menubar(cx) — popup window toggled per AppState pings.
     });
 
     ExitCode::SUCCESS
+}
+
+/// Creates the status item and feeds it from the radar model: the tray
+/// mirrors `RadarModel`'s snapshot status for the whole application run.
+/// The controller parks in a [`TrayGlobal`] — dropping it would cancel the
+/// tray's driver tasks and orphan the native icon.
+fn mount_tray(cx: &mut App) {
+    let model = cx.global::<AppState>().model.clone();
+    let controller = match TrayController::new(cx, tray_callbacks()) {
+        Ok(controller) => controller,
+        Err(err) => {
+            // A missing tray must not take the app down (the fork's own
+            // contract: run normally, report availability).
+            eprintln!("gitlabradar: tray unavailable: {err}");
+            return;
+        }
+    };
+    let tray = cx.new(|_| controller);
+    cx.set_global(TrayGlobal(tray.clone()));
+
+    cx.observe(&model, |model, cx| {
+        let status = model.read(cx).snapshot().status;
+        let tray = cx.global::<TrayGlobal>().0.clone();
+        tray.update(cx, |tray, cx| tray.set_status(cx, status));
+    })
+    .detach();
+    let status = model.read(cx).snapshot().status;
+    tray.update(cx, |tray, cx| tray.set_status(cx, status));
+}
+
+/// Menu/click reactions. `open_popup` and `open_prefs` log until the
+/// menubar (Task 15) and preferences (Task 19) windows exist; `check_updates`
+/// logs until Task 22 wires the real check; `refresh` polls now.
+fn tray_callbacks() -> TrayCallbacks {
+    TrayCallbacks {
+        open_popup: Arc::new(|_cx| {
+            eprintln!("gitlabradar: tray popup requested (window lands in Task 15)");
+        }),
+        open_prefs: Arc::new(|_cx| {
+            eprintln!("gitlabradar: preferences requested (window lands in Task 19)");
+        }),
+        refresh: Arc::new(|cx| {
+            let model = cx.global::<AppState>().model.clone();
+            model.update(cx, |model, _| model.refresh_now());
+        }),
+        check_updates: Arc::new(|_cx| {
+            eprintln!("gitlabradar: update check requested (wired in Task 22)");
+        }),
+        quit: Arc::new(|cx| cx.quit()),
+    }
 }
 
 /// Applies the configured theme; `system` tracks the macOS appearance.

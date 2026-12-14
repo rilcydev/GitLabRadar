@@ -2384,6 +2384,7 @@ dependencies = [
  "futures",
  "gitlabradar-core",
  "gpui-kit",
+ "image",
  "tray-core",
  "tray-host-gpui",
 ]

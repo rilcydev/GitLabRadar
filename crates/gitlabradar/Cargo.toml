@@ -10,6 +10,7 @@ tray-core = { workspace = true }
 tray-host-gpui = { workspace = true }
 dirs = { workspace = true }
 async-channel = { workspace = true }
+image = { workspace = true }
 
 [dev-dependencies]
 # Headless UI harness for `#[gpui_kit::test]` (TestAppContext + observers).

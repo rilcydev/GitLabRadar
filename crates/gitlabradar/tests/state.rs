@@ -12,10 +12,69 @@ use std::time::Duration;
 
 use gitlabradar::single_instance::{self, Instance};
 use gitlabradar::state::RadarModel;
+use gitlabradar::tray::{icon_for, TrayController};
 use gitlabradar_core::models::UpdateInfo;
 use gitlabradar_core::polling::{self, RadarSnapshot, TrayStatus, UntagSnapshot};
 use gpui_kit::AppContext as _;
 use gpui_kit::TestAppContext;
+use tray_core::{TrayIcon, TrayIconImage};
+
+/// Every status has a real 16×16 sRGBA bitmap behind it (the committed PNG
+/// decodes), at 1x only: the pinned tray fork validates bitmap byte length
+/// against `width * height` while every backend treats the bytes as
+/// `pixel_width × pixel_height`, so scale ≥ 2 corrupts the icon.
+#[test]
+fn tray_icons_decode_as_single_scale_bitmaps() {
+    let mut signatures = Vec::new();
+    for status in [
+        TrayStatus::Red,
+        TrayStatus::Orange,
+        TrayStatus::Green,
+        TrayStatus::Gray,
+    ] {
+        let TrayIcon::Bitmap(bitmap) = icon_for(status) else {
+            panic!("{status:?} must decode to a bitmap icon");
+        };
+        assert!(
+            !bitmap.is_templated(),
+            "{status:?}: tray icons are colored, not template"
+        );
+        assert_eq!(bitmap.images().len(), 1, "{status:?}: single-scale icon");
+        let image: &TrayIconImage = &bitmap.images()[0];
+        assert_eq!((image.width(), image.height(), image.scale()), (16, 16, 1));
+        assert_eq!(image.rgba().len(), 16 * 16 * 4);
+        // A filled circle: opaque center pixel in the status color.
+        let center = &image.rgba()[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 4];
+        assert_eq!(center[3], 255, "{status:?}: center pixel opaque");
+        signatures.push((status, center[0], center[1], center[2]));
+    }
+    let mut colors: Vec<(u8, u8, u8)> = signatures.iter().map(|s| (s.1, s.2, s.3)).collect();
+    colors.sort();
+    colors.dedup();
+    assert_eq!(
+        colors.len(),
+        4,
+        "each status must have its own color: {signatures:?}"
+    );
+}
+
+/// `set_status` swaps the current icon id and skips redundant swaps
+/// (`TrayController::detached` carries no native status item, so nothing
+/// outside the id is observable headlessly).
+#[gpui_kit::test]
+fn tray_set_status_swaps_icon_and_ignores_repeats(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let tray = TrayController::detached();
+        assert_eq!(tray.status(), TrayStatus::Gray);
+        tray.set_status(cx, TrayStatus::Green);
+        assert_eq!(tray.status(), TrayStatus::Green);
+        tray.set_status(cx, TrayStatus::Green);
+        assert_eq!(tray.status(), TrayStatus::Green);
+        tray.set_status(cx, TrayStatus::Red);
+        assert_eq!(tray.status(), TrayStatus::Red);
+    });
+}
 
 /// Fresh per-test data dir; the process id keeps parallel tests apart.
 fn temp_data_dir(name: &str) -> PathBuf {
