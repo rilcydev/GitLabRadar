@@ -754,7 +754,7 @@ mod tests {
         }
         (
             Arc::new(ConfigStore::load(&dir).expect("config store loads")),
-            Arc::new(AccountsStore::load(&dir).expect("accounts store loads")),
+            Arc::new(AccountsStore::with_keychain(&dir).expect("accounts store loads")),
         )
     }
 
@@ -836,7 +836,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let config = store(500.0, 650.0);
         let accounts = Arc::new(
-            AccountsStore::load(tempfile::tempdir().expect("tempdir").path())
+            AccountsStore::with_keychain(tempfile::tempdir().expect("tempdir").path())
                 .expect("accounts store loads"),
         );
         let model = hermetic_model(cx, "hidden");

@@ -55,7 +55,7 @@ fn imports_fixtures_and_writes_marker() {
         assert!(!cfg.launch_at_startup);
     }
 
-    let accounts = AccountsStore::load(dir.path()).unwrap();
+    let accounts = AccountsStore::with_keychain(dir.path()).unwrap();
     let all = accounts.get_all();
     assert_eq!(all.len(), 2);
     assert_eq!(all[0].id, "0f8b7f4e-1c2d-4e5a-9b6f-3a2c1d0e9f81");
@@ -102,7 +102,7 @@ fn malformed_config_tolerated_accounts_still_imported() {
     let config = ConfigStore::load(dir.path()).unwrap();
     assert_eq!(*config.get(), AppConfig::default());
 
-    let accounts = AccountsStore::load(dir.path()).unwrap();
+    let accounts = AccountsStore::with_keychain(dir.path()).unwrap();
     assert_eq!(accounts.get_all().len(), 2);
 
     assert!(dir.path().join(MARKER).exists());

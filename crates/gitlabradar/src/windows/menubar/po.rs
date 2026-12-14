@@ -1222,7 +1222,10 @@ mod tests {
             ),
         )
         .expect("accounts fixture");
-        Arc::new(gitlabradar_core::store::AccountsStore::load(&dir).expect("accounts store loads"))
+        Arc::new(
+            gitlabradar_core::store::AccountsStore::with_keychain(&dir)
+                .expect("accounts store loads"),
+        )
     }
 
     fn host_window(
@@ -1607,7 +1610,8 @@ mod tests {
         .expect("accounts fixture");
         gitlabradar_core::store::keychain::save_token(&id, "test-token").expect("token saved");
         let accounts = Arc::new(
-            gitlabradar_core::store::AccountsStore::load(&dir).expect("accounts store loads"),
+            gitlabradar_core::store::AccountsStore::with_keychain(&dir)
+                .expect("accounts store loads"),
         );
         (accounts, KeychainTokenGuard(id))
     }

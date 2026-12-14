@@ -264,7 +264,7 @@ async fn fixture(watched: &[i64]) -> Fixture {
         .await;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let accounts = Arc::new(AccountsStore::load(dir.path()).expect("accounts store"));
+    let accounts = Arc::new(AccountsStore::with_keychain(dir.path()).expect("accounts store"));
     // add() stores the token in the real Keychain; TokenGuard removes both.
     let account = accounts
         .add("Test", &server.uri(), "test-token")
@@ -768,7 +768,7 @@ fn snapshot_starts_loading_until_the_first_poll_publishes() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     // No accounts → the engine's earliest possible settle (NoAccounts path).
-    let accounts = Arc::new(AccountsStore::load(dir.path()).expect("accounts store"));
+    let accounts = Arc::new(AccountsStore::with_keychain(dir.path()).expect("accounts store"));
     let config = Arc::new(ConfigStore::load(dir.path()).expect("config store"));
     let engine = PollingEngine::new(accounts, config, NotifyState::default());
 

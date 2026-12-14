@@ -879,6 +879,23 @@ impl RadarModel {
         self.polling.restart_interval();
     }
 
+    /// Preferences "Send a test notification" (TS `APP_SEND_TEST_NOTIFICATION`,
+    /// handlers.ts:388). Stub until Task 22 wires the notification service.
+    pub fn send_test_notification(&self) {
+        self.test_notification_requests
+            .set(self.test_notification_requests.get() + 1);
+        eprintln!("gitlabradar: test notification requested (sent in Task 22)");
+    }
+
+    /// Preferences "Check for updates" (TS `APP_GET_AVAILABLE_UPDATE`,
+    /// handlers.ts:392). Stub until Task 22 wires the update check that
+    /// fills `update_info`.
+    pub fn request_update_check(&self) {
+        self.update_check_requests
+            .set(self.update_check_requests.get() + 1);
+        eprintln!("gitlabradar: update check requested (wired in Task 22)");
+    }
+
     /// Recomputes the tray status from the current snapshot and dismissed
     /// lists, without fetching.
     pub fn recalculate_status(&self) {
@@ -894,6 +911,28 @@ impl RadarModel {
         self.untag_refresh_requests
             .set(self.untag_refresh_requests.get() + 1);
         self.polling.clear_untag_exclusions();
+        self.polling.refresh_untag();
+        cx.notify();
+    }
+
+    /// Preferences Projects page: removes one project from the untag
+    /// exclusion list (`untagExcludedProjectIds`) and triggers an
+    /// untag-only refresh so the project is scanned again on the next pass.
+    /// No TS handler — the Electron preferences never offered per-project
+    /// re-inclusion; Task 21's brief adds it.
+    pub fn remove_untag_exclusion(
+        &mut self,
+        project_id: i64,
+        config: &ConfigStore,
+        cx: &mut Context<Self>,
+    ) {
+        config.update(|config| {
+            config
+                .untag_excluded_project_ids
+                .retain(|&id| id != project_id)
+        });
+        self.untag_refresh_requests
+            .set(self.untag_refresh_requests.get() + 1);
         self.polling.refresh_untag();
         cx.notify();
     }

@@ -80,7 +80,7 @@ fn smoke_tray() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let config = Arc::new(ConfigStore::load(&data_dir).expect("config store loads"));
-    let accounts = Arc::new(AccountsStore::load(&data_dir).expect("accounts store loads"));
+    let accounts = Arc::new(AccountsStore::with_keychain(&data_dir).expect("accounts store loads"));
     let pings = match single_instance::acquire(&data_dir) {
         Ok(Instance::Primary(primary)) => primary,
         _ => {
@@ -146,7 +146,7 @@ fn run() -> ExitCode {
         eprintln!("gitlabradar: migration skipped: {err}");
     }
     let config = Arc::new(ConfigStore::load(&data_dir).expect("config store loads"));
-    let accounts = Arc::new(AccountsStore::load(&data_dir).expect("accounts store loads"));
+    let accounts = Arc::new(AccountsStore::with_keychain(&data_dir).expect("accounts store loads"));
 
     // Single instance before the engine so a second launch never polls.
     let pings = match single_instance::acquire(&data_dir) {
@@ -260,4 +260,3 @@ fn tray_callbacks() -> TrayCallbacks {
         quit: Arc::new(|cx| cx.quit()),
     }
 }
-

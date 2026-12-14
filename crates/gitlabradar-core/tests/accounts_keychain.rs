@@ -63,8 +63,10 @@ fn store_with_file(raw: Option<&str>) -> (tempfile::TempDir, AccountsStore, MapT
     if let Some(raw) = raw {
         fs::write(dir.path().join("accounts.json"), raw).expect("write accounts.json");
     }
-    let store = AccountsStore::load(dir.path()).expect("load store");
-    (dir, store)
+    let tokens = MapTokens::default();
+    let store =
+        AccountsStore::with_token_store(dir.path(), Box::new(tokens.clone())).expect("load store");
+    (dir, store, tokens)
 }
 
 fn work_account() -> GitLabAccount {
@@ -114,7 +116,7 @@ fn add_generates_uuid_id_and_persists_camel_case() {
     assert!(raw.contains("\"instanceUrl\""), "camelCase contract: {raw}");
     assert!(raw.contains(&added.id), "persisted id: {raw}");
 
-    let reloaded = AccountsStore::load(dir.path()).expect("reload");
+    let reloaded = AccountsStore::with_keychain(dir.path()).expect("reload");
     assert_eq!(reloaded.get_all(), vec![added.clone()]);
 
     // The token went to the TokenStore backend, keyed by the generated id.

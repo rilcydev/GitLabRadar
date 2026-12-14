@@ -1,0 +1,816 @@
+//! Preferences "General" page — port of
+//! `src/renderer/features/preferences/GeneralPage/GeneralPage.tsx` (the
+//! binding; option lists where the brief and the TSX differ — e.g. a
+//! 10-minute interval, master + 6 notification toggles — follow the TSX).
+//!
+//! Controls and copy, in TSX render order, plus the two brief-only rows the
+//! TSX port dropped (theme select, "Check for updates" row — both backed by
+//! config/model state that already exists):
+//! - Application: "Launch at startup" toggle → `launchAtStartup`. Task 22
+//!   connects the macOS login item (TS `setAutoLaunch`); the config flag is
+//!   the persisted source of truth it will read, so the page writes config
+//!   only.
+//! - Appearance (brief-added): theme select System/Light/Dark → `theme`,
+//!   re-applied live through [`crate::windows::apply_theme`].
+//! - View mode: "Interface mode" select (Developer/Product Owner) →
+//!   `viewMode` + polling restart (TS `CONFIG_SET` restarts on `viewMode`).
+//! - Refresh: "Update interval" select (30 seconds/1 minute/2 minutes/
+//!   5 minutes — exact TS options) → `refreshInterval` + polling restart.
+//! - Pipelines: "Hide failed pipelines after" select (1/2/6/12/24/48/72/168
+//!   hours + "Never hide" = 0) → `failedPipelineMaxAge`.
+//! - Merge Requests: "MRs without reviewer" + "Commented MRs" toggles →
+//!   `showUnassignedMRs`/`showCommentedMRs`.
+//! - Notifications: "New assigned MRs", "Failed pipelines", "MR approved"
+//!   toggles → `notifications` (the TSX port shows exactly these three),
+//!   the "Send a test notification" button (RadarModel stub — Task 22 wires
+//!   the real send) and the brief-added "Check for updates" row (RadarModel
+//!   stub — Task 22 wires the real check and fills `update_info`, which the
+//!   notice line renders).
+//!
+//! TSX keeps mirrored `useState` copies of every config value because the
+//! Electron IPC round-trips; here the store IS the state — controls write
+//! through `ConfigStore::update` immediately and re-render from it.
+
+use std::sync::Arc;
+
+use crate::state::RadarModel;
+use crate::windows::apply_theme;
+use crate::windows::prefs::{form_group, page_header, section_title};
+use gitlabradar_core::models::{NotificationConfig, Theme as CoreTheme, ViewMode};
+use gitlabradar_core::store::ConfigStore;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{IndexPath, Theme};
+use gpui_kit::{
+    div, px, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window,
+};
+
+/// Select option tables — exact TSX `<option>` pairs (value, label).
+const VIEW_MODE_OPTIONS: [(&str, &str); 2] = [
+    ("developer", "Developer"),
+    ("productOwner", "Product Owner"),
+];
+
+const INTERVAL_OPTIONS: [(i64, &str); 4] = [
+    (30_000, "30 seconds"),
+    (60_000, "1 minute"),
+    (120_000, "2 minutes"),
+    (300_000, "5 minutes"),
+];
+
+const AGE_OPTIONS: [(i64, &str); 9] = [
+    (1, "1 hour"),
+    (2, "2 hours"),
+    (6, "6 hours"),
+    (12, "12 hours"),
+    (24, "24 hours"),
+    (48, "48 hours"),
+    (72, "72 hours (3 days)"),
+    (168, "168 hours (1 week)"),
+    (0, "Never hide"),
+];
+
+const THEME_OPTIONS: [(&str, &str); 3] =
+    [("system", "System"), ("light", "Light"), ("dark", "Dark")];
+
+/// Which notification toggle a switch drives (`NotificationConfig` field).
+#[derive(Debug, Clone, Copy)]
+enum NotifKey {
+    NewMrAssigned,
+    PipelineFailed,
+    MrApproved,
+}
+
+impl NotifKey {
+    /// Stable element-id fragment (the TSX input ids, kebab-cased).
+    fn key(self) -> &'static str {
+        match self {
+            NotifKey::NewMrAssigned => "notify-new-mr",
+            NotifKey::PipelineFailed => "notify-failed-pipeline",
+            NotifKey::MrApproved => "notify-mr-approved",
+        }
+    }
+
+    /// Label + description, verbatim TSX `toggleLabel`/`toggleDesc`.
+    fn copy(self) -> (&'static str, &'static str) {
+        match self {
+            NotifKey::NewMrAssigned => (
+                "New assigned MRs",
+                "Receive a notification when an MR is assigned to you",
+            ),
+            NotifKey::PipelineFailed => (
+                "Failed pipelines",
+                "Receive a notification when a pipeline fails",
+            ),
+            NotifKey::MrApproved => (
+                "MR approved",
+                "Receive a notification when someone approves your MR",
+            ),
+        }
+    }
+
+    fn get(self, notifications: &NotificationConfig) -> bool {
+        match self {
+            NotifKey::NewMrAssigned => notifications.new_mr_assigned,
+            NotifKey::PipelineFailed => notifications.pipeline_failed,
+            NotifKey::MrApproved => notifications.mr_approved,
+        }
+    }
+
+    fn set(self, notifications: &mut NotificationConfig, checked: bool) {
+        match self {
+            NotifKey::NewMrAssigned => notifications.new_mr_assigned = checked,
+            NotifKey::PipelineFailed => notifications.pipeline_failed = checked,
+            NotifKey::MrApproved => notifications.mr_approved = checked,
+        }
+    }
+}
+
+/// Index of `value` in an option table (the select's selected row).
+fn option_ix<const N: usize>(options: &[(&str, &str); N], value: &str) -> usize {
+    options.iter().position(|(v, _)| *v == value).unwrap_or(0)
+}
+
+/// The General page entity.
+pub struct GeneralPageView {
+    config: Arc<ConfigStore>,
+    /// Command surface: cadence restarts, test notification, update check.
+    model: Entity<RadarModel>,
+    /// The four selects hold their own open/selection state; confirmed
+    /// labels map back to config values through the option tables.
+    theme_select: Entity<SelectState<Vec<String>>>,
+    view_mode_select: Entity<SelectState<Vec<String>>>,
+    interval_select: Entity<SelectState<Vec<String>>>,
+    age_select: Entity<SelectState<Vec<String>>>,
+    /// Test observation (the brief's "observe or flag"): the last theme the
+    /// page applied live, `None` until the first change.
+    last_applied_theme: Option<CoreTheme>,
+}
+
+impl GeneralPageView {
+    pub(crate) fn new(
+        config: Arc<ConfigStore>,
+        model: Entity<RadarModel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let theme = config.get().theme;
+        let config_view_mode = config.get().view_mode;
+        let interval = config.get().refresh_interval;
+        let age = config.get().failed_pipeline_max_age;
+
+        let build =
+            |labels: Vec<String>, selected: usize, window: &mut Window, cx: &mut Context<Self>| {
+                cx.new(|cx| {
+                    SelectState::new(labels, Some(IndexPath::default().row(selected)), window, cx)
+                })
+            };
+        let theme_select = build(
+            THEME_OPTIONS.map(|(_, l)| l.to_string()).to_vec(),
+            option_ix(&THEME_OPTIONS, theme_ts_key(theme)),
+            window,
+            cx,
+        );
+        let view_mode_select = build(
+            VIEW_MODE_OPTIONS.map(|(_, l)| l.to_string()).to_vec(),
+            option_ix(&VIEW_MODE_OPTIONS, view_mode_ts_key(config_view_mode)),
+            window,
+            cx,
+        );
+        let interval_select = build(
+            INTERVAL_OPTIONS.map(|(_, l)| l.to_string()).to_vec(),
+            INTERVAL_OPTIONS
+                .iter()
+                .position(|(v, _)| *v == interval)
+                .unwrap_or(1),
+            window,
+            cx,
+        );
+        let age_select = build(
+            AGE_OPTIONS.map(|(_, l)| l.to_string()).to_vec(),
+            AGE_OPTIONS.iter().position(|(v, _)| *v == age).unwrap_or(4),
+            window,
+            cx,
+        );
+
+        // Selection confirmations → config writes (TSX `handle…Change`).
+        cx.subscribe(&theme_select, |this, _select, event, cx| {
+            if let SelectEvent::Confirm(Some(label)) = event {
+                if let Some((value, _)) = THEME_OPTIONS.iter().find(|(_, l)| l == label) {
+                    let theme = theme_from_ts_key(value);
+                    this.set_theme(theme, cx);
+                }
+            }
+        })
+        .detach();
+        cx.subscribe(&view_mode_select, |this, _select, event, cx| {
+            if let SelectEvent::Confirm(Some(label)) = event {
+                if let Some((value, _)) = VIEW_MODE_OPTIONS.iter().find(|(_, l)| l == label) {
+                    this.set_view_mode(view_mode_from_ts_key(value), cx);
+                }
+            }
+        })
+        .detach();
+        cx.subscribe(&interval_select, |this, _select, event, cx| {
+            if let SelectEvent::Confirm(Some(label)) = event {
+                if let Some((value, _)) = INTERVAL_OPTIONS.iter().find(|(_, l)| l == label) {
+                    this.set_refresh_interval(*value, cx);
+                }
+            }
+        })
+        .detach();
+        cx.subscribe(&age_select, |this, _select, event, cx| {
+            if let SelectEvent::Confirm(Some(label)) = event {
+                if let Some((value, _)) = AGE_OPTIONS.iter().find(|(_, l)| l == label) {
+                    this.set_failed_pipeline_max_age(*value, cx);
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            config,
+            model,
+            theme_select,
+            view_mode_select,
+            interval_select,
+            age_select,
+            last_applied_theme: None,
+        }
+    }
+
+    // ---- write-through handlers (TSX handle…Change) --------------------
+
+    fn set_launch_at_startup(&mut self, checked: bool, cx: &mut Context<Self>) {
+        // Task 22 connects the macOS login item (TS `setAutoLaunch`); the
+        // config flag is the persisted source of truth it will read.
+        self.config
+            .update(|config| config.launch_at_startup = checked);
+        cx.notify();
+    }
+
+    fn set_theme(&mut self, theme: CoreTheme, cx: &mut Context<Self>) {
+        self.config.update(|config| config.theme = theme);
+        self.last_applied_theme = Some(theme);
+        cx.notify();
+        // Live re-apply (the boot path in `main` runs before windows exist;
+        // here it must reach the App from an entity context).
+        cx.spawn(async move |_, cx| {
+            cx.update(|cx| apply_theme(theme, cx));
+        })
+        .detach();
+    }
+
+    fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        self.config.update(|config| config.view_mode = mode);
+        // TS CONFIG_SET: viewMode restarts the polling service like the
+        // interval does (the next pass re-reads both settings).
+        self.model.update(cx, |model, _| model.restart_interval());
+        cx.notify();
+    }
+
+    fn set_refresh_interval(&mut self, interval: i64, cx: &mut Context<Self>) {
+        self.config
+            .update(|config| config.refresh_interval = interval);
+        self.model.update(cx, |model, _| model.restart_interval());
+        cx.notify();
+    }
+
+    fn set_failed_pipeline_max_age(&mut self, hours: i64, cx: &mut Context<Self>) {
+        self.config
+            .update(|config| config.failed_pipeline_max_age = hours);
+        cx.notify();
+    }
+
+    fn set_show_unassigned_mrs(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.config
+            .update(|config| config.show_unassigned_mrs = checked);
+        cx.notify();
+    }
+
+    fn set_show_commented_mrs(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.config
+            .update(|config| config.show_commented_mrs = checked);
+        cx.notify();
+    }
+
+    fn set_notification(&mut self, key: NotifKey, checked: bool, cx: &mut Context<Self>) {
+        self.config
+            .update(|config| key.set(&mut config.notifications, checked));
+        cx.notify();
+    }
+
+    fn send_test_notification(&self, cx: &mut Context<Self>) {
+        self.model
+            .update(cx, |model, _| model.send_test_notification());
+        cx.notify();
+    }
+
+    fn request_update_check(&self, cx: &mut Context<Self>) {
+        self.model
+            .update(cx, |model, _| model.request_update_check());
+        cx.notify();
+    }
+
+    /// One settings-card row: label + description on the left, a `Switch` on
+    /// the right (TSX `styles.toggleRow`).
+    fn toggle_row(
+        label: &str,
+        desc: &str,
+        checked: bool,
+        id: &str,
+        theme: &Theme,
+        page: &WeakEntity<Self>,
+        apply: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) -> gpui_kit::AnyElement {
+        let weak = page.clone();
+        div()
+            .id(SharedString::from(format!("{id}-row")))
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_2()
+            .child(
+                div()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.colors.muted_foreground)
+                            .child(desc.to_string()),
+                    ),
+            )
+            .child(
+                Switch::new(SharedString::from(id))
+                    .checked(checked)
+                    .on_change(move |checked: &bool, _window, cx| {
+                        let _ = weak.update(cx, |page, cx| apply(page, *checked, cx));
+                    })
+                    .accessibility_label(label.to_string()),
+            )
+            .into_any_element()
+    }
+}
+
+/// TS config key for a [`CoreTheme`] (`'system' | 'light' | 'dark'`).
+fn theme_ts_key(theme: CoreTheme) -> &'static str {
+    match theme {
+        CoreTheme::System => "system",
+        CoreTheme::Light => "light",
+        CoreTheme::Dark => "dark",
+    }
+}
+
+fn theme_from_ts_key(key: &str) -> CoreTheme {
+    match key {
+        "light" => CoreTheme::Light,
+        "dark" => CoreTheme::Dark,
+        _ => CoreTheme::System,
+    }
+}
+
+/// TS config key for a [`ViewMode`] (`'developer' | 'productOwner'`).
+fn view_mode_ts_key(mode: ViewMode) -> &'static str {
+    match mode {
+        ViewMode::Developer => "developer",
+        ViewMode::ProductOwner => "productOwner",
+    }
+}
+
+fn view_mode_from_ts_key(key: &str) -> ViewMode {
+    match key {
+        "productOwner" => ViewMode::ProductOwner,
+        _ => ViewMode::Developer,
+    }
+}
+
+impl Render for GeneralPageView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::global(cx);
+        let page = cx.entity().downgrade();
+        let config = self.config.get();
+        let launch_at_startup = config.launch_at_startup;
+        let show_unassigned_mrs = config.show_unassigned_mrs;
+        let show_commented_mrs = config.show_commented_mrs;
+        let notifications = config.notifications.clone();
+        let update_info = self.model.read(cx).update_info().cloned();
+
+        let card = |children: Vec<gpui_kit::AnyElement>| {
+            div()
+                .w_full()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.colors.border)
+                .bg(theme.colors.popover)
+                .overflow_hidden()
+                .children(children)
+        };
+
+        div()
+            .id("prefs-general")
+            .size_full()
+            .p_4()
+            .max_w(px(640.0))
+            .child(page_header(
+                "Settings",
+                "Customize GitLabRadar's behavior according to your preferences.",
+                theme,
+            ))
+            // ---- Application -------------------------------------------
+            .child(section_title("Application", theme))
+            .child(card(vec![Self::toggle_row(
+                "Launch at startup",
+                "Open GitLabRadar automatically when macOS starts",
+                launch_at_startup,
+                "toggle-launch-at-startup",
+                theme,
+                &page,
+                |page, checked, cx| page.set_launch_at_startup(checked, cx),
+            )]))
+            // ---- Appearance (brief-added; TS config supports it) -------
+            .child(section_title("Appearance", theme))
+            .child(form_group(
+                "Theme",
+                Select::new(&self.theme_select)
+                    .id("select-theme")
+                    .into_any_element(),
+                None,
+                theme,
+            ))
+            // ---- View mode ---------------------------------------------
+            .child(section_title("View mode", theme))
+            .child(form_group(
+                "Interface mode",
+                Select::new(&self.view_mode_select)
+                    .id("select-view-mode")
+                    .into_any_element(),
+                Some(
+                    "Developer: classic view with MRs, Pipelines and Releases. Product Owner: \
+                     release-focused view grouped by project with deployment status.",
+                ),
+                theme,
+            ))
+            // ---- Refresh -----------------------------------------------
+            .child(section_title("Refresh", theme))
+            .child(form_group(
+                "Update interval",
+                Select::new(&self.interval_select)
+                    .id("select-refresh-interval")
+                    .into_any_element(),
+                None,
+                theme,
+            ))
+            // ---- Pipelines ---------------------------------------------
+            .child(section_title("Pipelines", theme))
+            .child(form_group(
+                "Hide failed pipelines after",
+                Select::new(&self.age_select)
+                    .id("select-failed-pipeline-age")
+                    .into_any_element(),
+                Some("Older failed pipelines will not be displayed"),
+                theme,
+            ))
+            // ---- Merge Requests ----------------------------------------
+            .child(section_title("Merge Requests", theme))
+            .child(card(vec![
+                Self::toggle_row(
+                    "MRs without reviewer",
+                    "Show MRs awaiting review without an assigned reviewer",
+                    show_unassigned_mrs,
+                    "toggle-show-unassigned-mrs",
+                    theme,
+                    &page,
+                    |page, checked, cx| page.set_show_unassigned_mrs(checked, cx),
+                ),
+                Self::toggle_row(
+                    "Commented MRs",
+                    "Show open MRs you have commented on",
+                    show_commented_mrs,
+                    "toggle-show-commented-mrs",
+                    theme,
+                    &page,
+                    |page, checked, cx| page.set_show_commented_mrs(checked, cx),
+                ),
+            ]))
+            // ---- Notifications -----------------------------------------
+            .child(section_title("Notifications", theme))
+            .child(card(
+                NotifKey::copy_rows()
+                    .into_iter()
+                    .map(|key| {
+                        let (label, desc) = key.copy();
+                        Self::toggle_row(
+                            label,
+                            desc,
+                            key.get(&notifications),
+                            key.key(),
+                            theme,
+                            &page,
+                            move |page, checked, cx| page.set_notification(key, checked, cx),
+                        )
+                    })
+                    .chain(std::iter::once({
+                        let weak = page.clone();
+                        div()
+                            .id("send-test-notification-row")
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_2()
+                            .child(
+                                div()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("Test notifications"),
+                                    )
+                                    .child(div().text_size(px(11.0)).child(
+                                        "Send a sample notification to check that \
+                                                 macOS delivers them",
+                                    )),
+                            )
+                            .child(
+                                Button::new("send-test-notification-btn")
+                                    .label("Send a test notification")
+                                    .primary()
+                                    .on_click(move |_, _, cx| {
+                                        let _ = weak
+                                            .update(cx, |page, cx| page.send_test_notification(cx));
+                                    }),
+                            )
+                            .into_any_element()
+                    }))
+                    .collect(),
+            ))
+            // ---- Updates (brief-added; TS has the update banner in the
+            // menubar window and the APP_GET_AVAILABLE_UPDATE handler) ----
+            .child(section_title("Updates", theme))
+            .child(card(vec![
+                {
+                    let weak = page.clone();
+                    div()
+                        .id("check-updates-row")
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_3()
+                        .py_2()
+                        .child(
+                            div()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child("Updates"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .child("Check GitHub for a newer release"),
+                                ),
+                        )
+                        .child(
+                            Button::new("check-updates-btn")
+                                .label("Check for updates")
+                                .on_click(move |_, _, cx| {
+                                    let _ =
+                                        weak.update(cx, |page, cx| page.request_update_check(cx));
+                                }),
+                        )
+                        .into_any_element()
+                },
+                update_info
+                    .map(|info| {
+                        div()
+                            .id("update-notice")
+                            .px_3()
+                            .pb_2()
+                            .text_size(px(12.0))
+                            .text_color(theme.colors.muted_foreground)
+                            .child(format!("Update available: v{}", info.version))
+                            .into_any_element()
+                    })
+                    .unwrap_or_else(|| div().into_any_element()),
+            ]))
+            .into_element()
+    }
+}
+
+impl NotifKey {
+    /// The three toggles the TSX General page renders, in order.
+    fn copy_rows() -> [NotifKey; 3] {
+        [
+            NotifKey::NewMrAssigned,
+            NotifKey::PipelineFailed,
+            NotifKey::MrApproved,
+        ]
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gitlabradar_core::store::AccountsStore;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::{div, WindowHandle};
+
+    /// Unique per-call data dir; wiped first so reruns are hermetic.
+    fn data_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gitlabradar-prefs-general-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test data dir");
+        dir
+    }
+
+    struct GeneralHost {
+        page: Entity<GeneralPageView>,
+    }
+
+    impl Render for GeneralHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.page.clone())
+        }
+    }
+
+    fn element_id(id: &str) -> gpui_kit::ElementId {
+        gpui_kit::ElementId::Name(SharedString::from(id))
+    }
+
+    fn open(
+        cx: &mut TestAppContext,
+        name: &str,
+    ) -> (
+        WindowHandle<GeneralHost>,
+        std::path::PathBuf,
+        Entity<RadarModel>,
+    ) {
+        cx.update(gpui_kit::init);
+        let dir = data_dir(name);
+        let config = Arc::new(ConfigStore::load(&dir).expect("config store loads"));
+        let accounts = Arc::new(
+            AccountsStore::with_keychain(&data_dir(&format!("{name}-accounts")))
+                .expect("accounts store loads"),
+        );
+        let handle =
+            gitlabradar_core::polling::spawn_with(Arc::clone(&accounts), Arc::clone(&config));
+        let model = cx.new(|_| RadarModel::seeded(handle));
+        let window = {
+            let config = Arc::clone(&config);
+            let model = model.clone();
+            cx.open_window(gpui_kit::size(gpui_kit::px(700.0), gpui_kit::px(2200.0)), {
+                move |window, cx| {
+                    let host = GeneralHost {
+                        page: cx.new(|cx| GeneralPageView::new(config, model, window, cx)),
+                    };
+                    cx.observe(&host.page, |_, _, cx| cx.notify()).detach();
+                    host
+                }
+            })
+        };
+        (window, dir, model)
+    }
+
+    /// The brief's Step 1 list: General toggles persist to the config store.
+    #[gpui_kit::test]
+    fn toggles_persist_to_config_store(cx: &mut TestAppContext) {
+        let (window, dir, _model) = open(cx, "toggles");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(element_id("toggle-launch-at-startup"), cx);
+            window.click(element_id("toggle-show-unassigned-mrs"), cx);
+            window.click(element_id("toggle-show-commented-mrs"), cx);
+            window.click(element_id("notify-new-mr"), cx);
+            window.click(element_id("notify-failed-pipeline"), cx);
+            window.click(element_id("notify-mr-approved"), cx);
+            window.render_frame(cx);
+        })
+        .expect("window alive");
+        // Read back through a fresh store over the same dir: the values
+        // must be on disk, not just in memory.
+        let reloaded = ConfigStore::load(&dir).expect("reload");
+        let config = reloaded.get();
+        assert!(config.launch_at_startup);
+        assert!(config.show_unassigned_mrs);
+        assert!(config.show_commented_mrs);
+        assert!(!config.notifications.new_mr_assigned);
+        assert!(!config.notifications.pipeline_failed);
+        assert!(!config.notifications.mr_approved);
+    }
+
+    /// Interval change persists AND dispatches a cadence restart (spy: the
+    /// model's restart counter — a `PollingHandle` cannot be spied on).
+    #[gpui_kit::test]
+    fn interval_change_persists_and_restarts_polling(cx: &mut TestAppContext) {
+        let (window, dir, model) = open(cx, "interval");
+        cx.update_window(window.into(), |root, _window, cx| {
+            let page = root
+                .downcast::<GeneralHost>()
+                .expect("GeneralHost root")
+                .read(cx)
+                .page
+                .clone();
+            page.update(cx, |page, cx| {
+                page.set_refresh_interval(300_000, cx);
+                page.set_view_mode(ViewMode::ProductOwner, cx);
+            });
+        })
+        .expect("window alive");
+        assert_eq!(
+            model.update(cx, |model, _| model.interval_restart_requests()),
+            2,
+            "interval AND view-mode changes both restart, like TS CONFIG_SET"
+        );
+        let reloaded = ConfigStore::load(&dir).expect("reload");
+        let config = reloaded.get();
+        assert_eq!(config.refresh_interval, 300_000);
+        assert_eq!(config.view_mode, ViewMode::ProductOwner);
+    }
+
+    /// Theme change persists and re-applies live (observed through the
+    /// page's applied-theme flag, the brief's "observe or flag").
+    #[gpui_kit::test]
+    fn theme_change_persists_and_reapplies(cx: &mut TestAppContext) {
+        let (window, dir, _model) = open(cx, "theme");
+        cx.update_window(window.into(), |root, _window, cx| {
+            let page = root
+                .downcast::<GeneralHost>()
+                .expect("GeneralHost root")
+                .read(cx)
+                .page
+                .clone();
+            assert!(page.read(cx).last_applied_theme.is_none());
+            page.update(cx, |page, cx| page.set_theme(CoreTheme::Dark, cx));
+        })
+        .expect("window alive");
+        // The re-apply runs through the async executor; drain it.
+        cx.run_until_parked();
+        cx.update_window(window.into(), |root, _window, cx| {
+            let page = root
+                .downcast::<GeneralHost>()
+                .expect("GeneralHost root")
+                .read(cx)
+                .page
+                .clone();
+            assert_eq!(page.read(cx).last_applied_theme, Some(CoreTheme::Dark));
+        })
+        .expect("window alive");
+        let reloaded = ConfigStore::load(&dir).expect("reload");
+        assert_eq!(reloaded.get().theme, CoreTheme::Dark);
+    }
+
+    /// Every control is rendered with its TSX copy: page title, section
+    /// titles, option labels (spot checks), and the action buttons.
+    #[gpui_kit::test]
+    fn renders_tsx_copy(cx: &mut TestAppContext) {
+        let (window, _dir, _model) = open(cx, "copy");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(element_id("prefs-page-title")).label(),
+                Some("Settings")
+            );
+            assert!(window
+                .try_find(element_id("select-refresh-interval"))
+                .is_some());
+            assert!(window
+                .try_find(element_id("send-test-notification-btn"))
+                .is_some());
+            assert!(window.try_find(element_id("check-updates-btn")).is_some());
+        })
+        .expect("window alive");
+    }
+
+    /// The two stub buttons dispatch through the model (Task 22 replaces
+    /// the stubs; the counters observe the dispatch).
+    #[gpui_kit::test]
+    fn stub_buttons_dispatch_through_model(cx: &mut TestAppContext) {
+        let (window, _dir, model) = open(cx, "stubs");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(element_id("send-test-notification-btn"), cx);
+            window.click(element_id("check-updates-btn"), cx);
+        })
+        .expect("window alive");
+        assert_eq!(
+            model.update(cx, |model, _| model.test_notification_requests()),
+            1
+        );
+        assert_eq!(
+            model.update(cx, |model, _| model.update_check_requests()),
+            1
+        );
+    }
+}

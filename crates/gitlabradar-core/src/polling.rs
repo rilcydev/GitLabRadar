@@ -643,7 +643,8 @@ pub struct PollingHandle {
 /// Production entry: loads the stores from `config_dir` and spawns the poll
 /// thread (immediate refresh + interval + untag cadence).
 pub fn spawn(config_dir: PathBuf) -> PollingHandle {
-    let accounts = Arc::new(AccountsStore::load(&config_dir).expect("accounts store loads"));
+    let accounts =
+        Arc::new(AccountsStore::with_keychain(&config_dir).expect("accounts store loads"));
     let config = Arc::new(ConfigStore::load(&config_dir).expect("config store loads"));
     spawn_with(accounts, config)
 }

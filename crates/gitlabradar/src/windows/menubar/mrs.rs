@@ -1507,7 +1507,7 @@ mod tests {
     /// Offline account: the port refuses connections instantly.
     fn accounts_store(name: &str) -> Arc<AccountsStore> {
         Arc::new(
-            AccountsStore::load(&write_accounts(name, "http://127.0.0.1:1"))
+            AccountsStore::with_keychain(&write_accounts(name, "http://127.0.0.1:1"))
                 .expect("accounts store loads"),
         )
     }
@@ -1529,7 +1529,7 @@ mod tests {
             .expect("accounts json")
             .replace("\"a1\"", &format!("\"{id}\""));
         std::fs::write(&path, json).expect("accounts json");
-        let accounts = Arc::new(AccountsStore::load(&dir).expect("accounts store loads"));
+        let accounts = Arc::new(AccountsStore::with_keychain(&dir).expect("accounts store loads"));
         (accounts, KeychainTokenGuard(id))
     }
 
