@@ -40,6 +40,7 @@ use gpui_kit::{
 mod fmt;
 mod mrs;
 mod pipelines;
+mod po;
 mod releases;
 mod tabs;
 mod untag;
@@ -471,9 +472,17 @@ impl MenubarView {
                 .into_any_element();
         }
         if self.config.get().view_mode == ViewMode::ProductOwner {
-            // Task 20 replaces this placeholder with the real PO view; the
-            // tab strip is hidden for the mode (TSX `tabsDisplay`).
-            return body.child(tabs::po_placeholder(theme)).into_any_element();
+            // Task 20: the real PO view (grouped releases, filter, "Load
+            // more"); the tab strip is hidden for the mode (TSX
+            // `tabsDisplay`). No placeholder anymore.
+            return body
+                .child(po::render_view(
+                    &self.model,
+                    Arc::clone(&self.config),
+                    Arc::clone(&self.accounts),
+                    cx,
+                ))
+                .into_any_element();
         }
         let content = match self.active_tab {
             // Task 17: the real MR tab (sections, badges, dismiss).
@@ -1084,7 +1093,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn po_mode_hides_the_tab_strip_and_shows_the_po_placeholder(cx: &mut TestAppContext) {
+    fn po_mode_hides_the_tab_strip_and_mounts_the_po_view(cx: &mut TestAppContext) {
         let (handle, _model, _accounts) = shell_window(cx, "po", |config| {
             config.update(|config| config.view_mode = ViewMode::ProductOwner);
         });
@@ -1092,10 +1101,11 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("menubar-tabs").is_none());
             assert!(window.try_find_by_label("MRs").is_none());
-            assert_eq!(
-                window.find("po-placeholder").label(),
-                Some("Product Owner view lands in Task 20")
-            );
+            // Task 20: the placeholder is gone, the real PO view is mounted
+            // over the canned release (project "group/proj").
+            assert!(window.try_find("po-placeholder").is_none());
+            assert!(window.try_find("po-list").is_some());
+            assert!(window.try_find("po-project-header-group/proj").is_some());
         })
         .expect("window alive");
     }
@@ -1125,7 +1135,7 @@ mod tests {
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("menubar-tabs").is_none());
-            assert!(window.try_find("po-placeholder").is_none());
+            assert!(window.try_find("po-list").is_none());
         })
         .expect("window alive");
     }

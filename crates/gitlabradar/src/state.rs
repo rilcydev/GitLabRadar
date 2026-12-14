@@ -3,12 +3,12 @@
 //! 14-15) render live data and dispatch commands through one owner.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use gitlabradar_core::gitlab::GitLabClient;
-use gitlabradar_core::models::{MergeRequest, MrNote, PipelineUser, UpdateInfo};
+use gitlabradar_core::models::{MergeRequest, MrNote, PipelineUser, Release, UpdateInfo};
 use gitlabradar_core::notifications::RadarEvent;
 use gitlabradar_core::polling::{calculate_status, PollingHandle, RadarSnapshot, UntagSnapshot};
 use gitlabradar_core::store::{AccountsStore, ConfigStore};
@@ -82,6 +82,16 @@ pub struct RadarModel {
     /// fresh untag snapshot arrives (TSX resets the set on every
     /// `untagProjects` array change — a rebuilt list is always collapsed).
     untag_expanded: HashSet<usize>,
+    /// Product Owner mode state: "Load more" pagination cache, the project
+    /// filter (`None` = "All projects", TSX `filterProject: 'all'`), the
+    /// filter dropdown's open flag, and the releases whose description is
+    /// expanded (TSX per-row `useState`, keyed by release id — React keeps
+    /// the row mounted across data refreshes, so expansion survives one for
+    /// the same id).
+    po_cache: PoCache,
+    po_filter: Option<String>,
+    po_filter_open: bool,
+    po_expanded: HashSet<i64>,
 }
 
 /// Fetch/render status of the floating comments panel (TSX
@@ -153,6 +163,38 @@ pub struct MemberPicker {
     pub focus: FocusHandle,
 }
 
+/// Page size of the Product Owner "Load more releases" fetches
+/// (index.html:3474 — hardcoded in the vanilla source, passed through the
+/// `GITLAB_GET_PO_RELEASES` handler). The polling engine's initial PO fetch
+/// uses the same 5 (Task 10, `ViewMode::ProductOwner` branch).
+pub const PO_RELEASES_PER_PAGE: u32 = 5;
+
+/// Product Owner mode pagination state (TSX `POView.tsx`'s `extraReleases`
+/// / `pages` / `exhausted` / `loadingProjects`), keyed by project id. The
+/// base releases always come from the published snapshot; this cache only
+/// holds what "Load more" appended on top.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PoCache {
+    /// Extra releases appended per project by "Load more" (TSX
+    /// `extraReleases`). Cleared on every data refresh (TSX effect on
+    /// `data.releases`).
+    pub extra: HashMap<i64, Vec<Release>>,
+    /// Last successfully fetched page per project (TSX `pages`). Deliberately
+    /// NOT reset by a data refresh — the preserved vanilla quirk: the visible
+    /// list reverts to page 1's worth but the next "Load more" resumes from
+    /// wherever the counter left off, skipping the pages the refresh
+    /// discarded (POView.test.tsx's pinning test).
+    pub page: HashMap<i64, u32>,
+    /// Projects whose fetch returned fewer than [`PO_RELEASES_PER_PAGE`]
+    /// releases — their "Load more" button is unmounted (TSX `exhausted`,
+    /// index.html:3518-3519). Cleared on every data refresh, like `extra`.
+    pub exhausted: HashSet<i64>,
+    /// Projects with a "Load more" page in flight — the button reads
+    /// "Loading..." and is disabled (TSX `loadingProjects`). Only the fetch's
+    /// own completion touches it, never a data refresh.
+    pub loading: HashSet<i64>,
+}
+
 impl RadarModel {
     /// Production constructor: seeds from the engine's current state and
     /// spawns the event pump over the engine's own event stream.
@@ -181,6 +223,10 @@ impl RadarModel {
             member_picker: None,
             done_actions: HashSet::new(),
             untag_expanded: HashSet::new(),
+            po_cache: PoCache::default(),
+            po_filter: None,
+            po_filter_open: false,
+            po_expanded: HashSet::new(),
         }
     }
 
@@ -223,6 +269,120 @@ impl RadarModel {
             self.untag_expanded.insert(idx);
         }
         cx.notify();
+    }
+
+    /// Product Owner "Load more" pagination cache (TSX `POView` state).
+    pub fn po_cache(&self) -> &PoCache {
+        &self.po_cache
+    }
+
+    /// Current PO project filter: `None` = "All projects" (TSX
+    /// `filterProject: 'all'`), `Some(path)` = one exact project path.
+    pub fn po_filter(&self) -> Option<&str> {
+        self.po_filter.as_deref()
+    }
+
+    /// Whether the PO filter dropdown's option list is expanded (the TSX
+    /// native `<select>`'s popup, managed by the browser there).
+    pub fn po_filter_open(&self) -> bool {
+        self.po_filter_open
+    }
+
+    /// Opens/closes the PO filter dropdown's option list.
+    pub fn toggle_po_filter_open(&mut self, cx: &mut Context<Self>) {
+        self.po_filter_open = !self.po_filter_open;
+        cx.notify();
+    }
+
+    /// Selects the PO project filter (TSX `<select>` `onChange`); picking an
+    /// option closes the dropdown. `None` = "All projects".
+    pub fn set_po_filter(&mut self, filter: Option<String>, cx: &mut Context<Self>) {
+        self.po_filter = filter;
+        self.po_filter_open = false;
+        cx.notify();
+    }
+
+    /// Whether one PO release's description is expanded (TSX per-row
+    /// `expanded` state, keyed by release id).
+    pub fn po_release_expanded(&self, release_id: i64) -> bool {
+        self.po_expanded.contains(&release_id)
+    }
+
+    /// Toggles one PO release's description between the 3-line clamp and
+    /// fully expanded (TSX "Show more"/"Show less", index.html:3452-3453).
+    pub fn toggle_po_description(&mut self, release_id: i64, cx: &mut Context<Self>) {
+        if !self.po_expanded.remove(&release_id) {
+            self.po_expanded.insert(release_id);
+        }
+        cx.notify();
+    }
+
+    /// Fetches the next "Load more releases" page for one project (TSX
+    /// `handleLoadMore` + the `GITLAB_GET_PO_RELEASES` handler,
+    /// handlers.ts:275-293): page = cached page + 1, per page
+    /// [`PO_RELEASES_PER_PAGE`], looping the active accounts until one
+    /// returns a non-empty page (the TS handler's account loop). The result
+    /// appends to [`PoCache::extra`]; fewer than
+    /// [`PO_RELEASES_PER_PAGE`] releases mark the project exhausted
+    /// (index.html:3518-3519). Like the TSX, the page counter advances only
+    /// after a result landed (errors keep the button enabled without
+    /// advancing — the TS `catch`).
+    pub fn po_load_more(
+        &mut self,
+        project_id: i64,
+        accounts: &AccountsStore,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.po_cache.page.get(&project_id).copied().unwrap_or(1) + 1;
+        self.po_cache.loading.insert(project_id);
+        cx.notify();
+
+        // The TS handler skips accounts without an active flag or a usable
+        // token — the same filter `client_for` applies.
+        let clients: Vec<GitLabClient> = accounts
+            .get_active()
+            .iter()
+            .filter_map(|account| client_for(accounts, &account.id))
+            .collect();
+        let (tx, rx) = async_channel::bounded(1);
+        GITLAB_RUNTIME.spawn(async move {
+            let mut releases = Vec::new();
+            for client in clients {
+                // Endpoint errors degrade to an empty page inside the client
+                // (Task 9) — the TS handler's per-account catch behaves the
+                // same (log + try the next account).
+                releases = client
+                    .releases_with_deployments(project_id, PO_RELEASES_PER_PAGE, page)
+                    .await;
+                if !releases.is_empty() {
+                    break;
+                }
+            }
+            let _ = tx.send(releases).await;
+        });
+        cx.spawn(async move |model, cx| {
+            let Ok(releases) = rx.recv().await else {
+                return;
+            };
+            let _ = model.update(cx, |model, cx| {
+                model.po_cache.loading.remove(&project_id);
+                model.po_cache.page.insert(project_id, page);
+                let fetched = releases.len();
+                if fetched > 0 {
+                    model
+                        .po_cache
+                        .extra
+                        .entry(project_id)
+                        .or_default()
+                        .extend(releases);
+                }
+                if fetched < PO_RELEASES_PER_PAGE as usize {
+                    model.po_cache.exhausted.insert(project_id);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Hides one MR: appends its id to the config `dismissedMRs` list (idem
@@ -725,6 +885,12 @@ impl RadarModel {
         self.untag = untag;
         // TSX clears `doneActions` on every `data.mergeRequests` change.
         self.done_actions.clear();
+        // TSX POView effect on `data.releases`: any data refresh discards the
+        // "Load more" extra pages and the exhaustion marks (the visible list
+        // rebuilds purely from the snapshot). The page counter deliberately
+        // survives — the preserved vanilla quirk (see [`PoCache::page`]).
+        self.po_cache.extra.clear();
+        self.po_cache.exhausted.clear();
         cx.notify();
     }
 

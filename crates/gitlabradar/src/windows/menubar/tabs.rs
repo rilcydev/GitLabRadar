@@ -270,35 +270,6 @@ pub fn row_card(id: impl Into<ElementId>, theme: &Theme) -> ObservedRow {
         .hover(move |style| style.bg(theme.colors.secondary))
 }
 
-/// Placeholder body for Product Owner mode until Task 20 implements the real
-/// view (`POView.tsx`).
-pub fn po_placeholder(theme: &Theme) -> AnyElement {
-    div()
-        .id("po-placeholder")
-        .test_support()
-        .aria_label("Product Owner view lands in Task 20")
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_1()
-        .py(px(48.0))
-        .child(
-            div()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.foreground)
-                .child("Product Owner view"),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.colors.muted_foreground)
-                .child("Lands in Task 20."),
-        )
-        .into_any_element()
-}
-
 /// Canned domain fixtures shared by the menubar shell tests (same shapes
 /// Tasks 17-19's tab tests will build on).
 #[cfg(test)]
