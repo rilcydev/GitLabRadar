@@ -12,6 +12,7 @@ use std::time::Duration;
 use gitlabradar::single_instance::{self, Instance};
 use gitlabradar::state::{AppState, AppStores, RadarModel};
 use gitlabradar::tray::{TrayCallbacks, TrayController, TrayGlobal};
+use gitlabradar::windows::menubar::{clamped_size, MenubarWindow};
 use gitlabradar_core::migrate::migrate_if_needed;
 use gitlabradar_core::models::Theme as CoreTheme;
 use gitlabradar_core::polling::TrayStatus;
@@ -173,11 +174,42 @@ fn run() -> ExitCode {
         });
 
         mount_tray(cx);
-        eprintln!("smoke-tray: ready");
-        // Task 15: mount_menubar(cx) — popup window toggled per AppState pings.
+        mount_menubar(cx);
+        spawn_ping_listener(cx);
     });
 
     ExitCode::SUCCESS
+}
+
+/// Opens the popup window (hidden) and registers its Esc binding. Sizes
+/// come from the config (defaults 420×560), clamped to the Electron
+/// envelope.
+fn mount_menubar(cx: &mut App) {
+    let config = cx.global::<AppState>().stores.config.clone();
+    let (width, height) = {
+        let config = config.get();
+        clamped_size(config.menubar_window_width, config.menubar_window_height)
+    };
+    MenubarWindow::mount(width, height, config, cx);
+}
+
+/// Single-instance ping listener (T13's UDS socket): one ping per secondary
+/// launch → toggle the popup. `try_recv_ping` is non-blocking (the channel
+/// is a std mpsc), so a light poll keeps the wiring on the GPUI main thread
+/// without another thread.
+fn spawn_ping_listener(cx: &mut App) {
+    cx.spawn(async move |cx| loop {
+        cx.update(|cx| {
+            let pinged = cx.global::<AppState>().pings.try_recv_ping().is_ok();
+            if pinged {
+                MenubarWindow::toggle(cx);
+            }
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+    })
+    .detach();
 }
 
 /// Creates the status item and feeds it from the radar model: the tray
@@ -208,14 +240,12 @@ fn mount_tray(cx: &mut App) {
     tray.update(cx, |tray, cx| tray.set_status(cx, status));
 }
 
-/// Menu/click reactions. `open_popup` and `open_prefs` log until the
-/// menubar (Task 15) and preferences (Task 19) windows exist; `check_updates`
-/// logs until Task 22 wires the real check; `refresh` polls now.
+/// Menu/click reactions. `open_prefs` logs until the preferences window
+/// exists (Task 19); `check_updates` logs until Task 22 wires the real
+/// check; `refresh` polls now.
 fn tray_callbacks() -> TrayCallbacks {
     TrayCallbacks {
-        open_popup: Arc::new(|_cx| {
-            eprintln!("gitlabradar: tray popup requested (window lands in Task 15)");
-        }),
+        open_popup: Arc::new(MenubarWindow::toggle),
         open_prefs: Arc::new(|_cx| {
             eprintln!("gitlabradar: preferences requested (window lands in Task 19)");
         }),

@@ -12,10 +12,25 @@ async-channel = { workspace = true }
 image = { workspace = true }
 
 
+# Status-item anchor + native panel show/hide (orderOut without destroy).
+# Versions track gpui's objc2 stack (see Cargo.lock) so the graph keeps a
+# single objc2 runtime; features union with gpui's and tray-icon's own.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", features = [
+    "NSApplication",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3.2", features = ["NSGeometry"] }
+raw-window-handle = "0.6"
+
 [dev-dependencies]
 # Headless UI harness for `#[gpui_kit::test]` (TestAppContext + observers).
 gpui-kit = { workspace = true, features = ["test-support"] }
 futures = { workspace = true }
+tempfile = "3"
 
 [lints]
 workspace = true

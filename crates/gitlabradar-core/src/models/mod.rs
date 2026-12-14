@@ -385,6 +385,13 @@ pub struct AppConfig {
     pub view_mode: ViewMode,
     #[serde(default)]
     pub untag_excluded_project_ids: Vec<i64>,
+    /// Menubar popup width in points, persisted on resize (Electron's
+    /// `menuWindowSize`), default 420.
+    #[serde(default = "default_menubar_window_width")]
+    pub menubar_window_width: f64,
+    /// Menubar popup height in points, persisted on resize, default 560.
+    #[serde(default = "default_menubar_window_height")]
+    pub menubar_window_height: f64,
 }
 
 impl Default for AppConfig {
@@ -405,6 +412,8 @@ impl Default for AppConfig {
             dismissed_releases: Vec::new(),
             view_mode: ViewMode::Developer,
             untag_excluded_project_ids: Vec::new(),
+            menubar_window_width: default_menubar_window_width(),
+            menubar_window_height: default_menubar_window_height(),
         }
     }
 }
@@ -415,6 +424,14 @@ fn default_refresh_interval() -> i64 {
 
 fn default_failed_pipeline_max_age() -> i64 {
     24
+}
+
+fn default_menubar_window_width() -> f64 {
+    420.0
+}
+
+fn default_menubar_window_height() -> f64 {
+    560.0
 }
 
 /// Transcribed from `update.ts` `UpdateInfo`.
