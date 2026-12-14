@@ -1,3 +1,4 @@
+pub mod gitlab;
 pub mod models;
 pub mod store;
 
