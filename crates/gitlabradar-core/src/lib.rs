@@ -1,3 +1,5 @@
+pub mod models;
+
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
     #[error("http: {0}")]
