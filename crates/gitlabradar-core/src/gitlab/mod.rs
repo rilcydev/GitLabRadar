@@ -29,6 +29,16 @@ pub mod enrich;
 /// jobs/details enrichment, and the watched/age filters.
 pub mod pipelines;
 
+/// Project endpoints (Task 9): single project, search, groups, members.
+pub mod projects;
+
+/// Release endpoints (Task 9): releases with per-tag deployments and the
+/// TS-compatible release id hash.
+pub mod releases;
+
+/// Untag endpoints (Task 9): latest tag, ref comparison, untag info.
+pub mod untag;
+
 /// Query parameters for [`GitLabClient::get_json`], borrowed at the call site:
 /// `&[("scope".into(), "all".into())]`. Both key and value are `Cow<str>` so
 /// literals (`"scope".into()`) and owned values (`per_page.to_string().into()`)

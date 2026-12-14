@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::json;
 
 use super::GitLabClient;
-use crate::models::wire::{GitLabEvent, GitLabMergeRequestResponse, GitLabProject, MrRef};
+use crate::models::wire::{GitLabEvent, GitLabMergeRequestResponse, MrRef};
 use crate::models::{MergeRequest, MergeRequestState, UserRole};
 use crate::CoreResult;
 
@@ -233,15 +233,6 @@ impl GitLabClient {
         )
         .await
         .is_ok()
-    }
-
-    /// Single project (TS `getProject`). Temporary home in this module until
-    /// Task 9 moves it into the projects module; shared with the pipelines
-    /// module, which fills batches from one call.
-    pub(super) async fn get_project(&self, project_id: i64) -> Option<GitLabProject> {
-        self.get_json(&format!("/projects/{project_id}"), &[])
-            .await
-            .ok()
     }
 
     /// Wire → domain (TS `transformMergeRequest`): role from the fetching
