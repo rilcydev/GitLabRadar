@@ -314,6 +314,74 @@ impl Fixture {
     }
 }
 
+/// A token that is not a valid HTTP header value must not unwind the untag
+/// pass (GitLabClient::new panics on such tokens; collect() pre-validates,
+/// collect_untag must too — Task 10 review finding).
+#[tokio::test]
+async fn untag_pass_skips_invalid_header_token_without_panicking() {
+    let fixture = fixture(&[10]).await;
+    let bad = fixture
+        .accounts
+        .add("Bad", "https://gitlab.example", "glpat\ninvalid-header")
+        .expect("add bad account");
+    let _bad_guard = TokenGuard {
+        accounts: Arc::clone(&fixture.accounts),
+        id: bad.id.clone(),
+    };
+    assert!(
+        reqwest::header::HeaderValue::from_str("glpat\ninvalid-header").is_err(),
+        "test premise: the token is rejected as a header value"
+    );
+
+    // Only the bad account is active: the untag pass must run to completion
+    // (no panic) and simply skip it — no client built, nothing fetched,
+    // nothing auto-excluded, previous state untouched.
+    let healthy_id = fixture.accounts.get_all()[0].id.clone();
+    fixture
+        .accounts
+        .update(&healthy_id, |account| account.is_active = false);
+    let snapshot = fixture.engine.refresh_untag_once().await;
+    assert!(snapshot.untag_projects.is_empty());
+    assert_eq!(snapshot.excluded_count, 0);
+    assert_eq!(
+        fixture.config.get().untag_excluded_project_ids,
+        Vec::<i64>::new()
+    );
+
+    // The cycle keeps working: with the healthy account back, the pass
+    // auto-excludes the tagless watched project as usual, and the radar
+    // refresh still runs.
+    fixture
+        .accounts
+        .update(&healthy_id, |account| account.is_active = true);
+    let again = fixture.engine.refresh_untag_once().await;
+    assert_eq!(
+        again.excluded_count, 1,
+        "healthy account's pass still auto-excludes the tagless project"
+    );
+
+    // Radar side, same account: collect() treats the invalid token as the TS
+    // top-level catch — previous data kept, error flagged, gray — and once
+    // the bad account is gone the tray recovers.
+    let (snapshot, _events) = fixture.refresh().await;
+    assert_eq!(snapshot.status, TrayStatus::Gray);
+    assert!(
+        snapshot
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Bad"),
+        "error names the offending account: {:?}",
+        snapshot.error
+    );
+    fixture
+        .accounts
+        .update(&bad.id, |account| account.is_active = false);
+    let (snapshot, _events) = fixture.refresh().await;
+    // Nothing is visible in this fixture, so gray is the correct tray; the
+    // recovery signal is the error flag clearing.
+    assert_eq!(snapshot.error, None, "tray recovers");
+}
 // ---------- (a) seeding + (b) disappearance ----------
 
 #[tokio::test]

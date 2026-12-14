@@ -541,6 +541,16 @@ impl PollingEngine {
             let Some(token) = self.accounts.token(&account.id) else {
                 continue;
             };
+            // Same defense as collect(): GitLabClient::new panics on a token
+            // that is not a valid HTTP header value; skip the account so the
+            // poll thread never unwinds and the untag service keeps running.
+            if reqwest::header::HeaderValue::from_str(&token).is_err() {
+                eprintln!(
+                    "untag: skipping account {} (token is not a valid HTTP header value)",
+                    account.name
+                );
+                continue;
+            }
             let client = GitLabClient::new(&account.instance_url, &token, account.id.clone());
             let client = &client;
             for batch in project_ids.chunks(UNTAG_BATCH_SIZE) {
