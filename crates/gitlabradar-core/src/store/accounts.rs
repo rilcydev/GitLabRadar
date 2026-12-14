@@ -13,7 +13,7 @@ use crate::store::keychain;
 use crate::CoreResult;
 
 /// File name used by the TS accounts electron-store (`name: 'accounts'`).
-const ACCOUNTS_FILE: &str = "accounts.json";
+pub(crate) const ACCOUNTS_FILE: &str = "accounts.json";
 
 /// Sibling temp file written before the atomic [`std::fs::rename`] swap.
 const ACCOUNTS_TMP: &str = "accounts.json.tmp";
@@ -167,13 +167,15 @@ impl AccountsStore {
 }
 
 /// electron-store on-disk shape: a keyed object, not a bare array.
+/// `pub(crate)` so the one-shot legacy migration (Task 11) reuses the exact
+/// parse/write format instead of duplicating it.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct AccountsFile {
-    accounts: Vec<GitLabAccount>,
+pub(crate) struct AccountsFile {
+    pub(crate) accounts: Vec<GitLabAccount>,
 }
 
-fn persist(path: &Path, accounts: &[GitLabAccount]) -> CoreResult<()> {
+pub(crate) fn persist(path: &Path, accounts: &[GitLabAccount]) -> CoreResult<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }

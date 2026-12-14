@@ -1,7 +1,9 @@
 //! JSON-backed persistence for the Electron-compatible config and accounts
 //! files, plus Keychain-backed token storage.
 
-mod accounts;
+// `pub(crate)`: the one-shot legacy migration reuses the accounts file
+// format directly; the public surface stays the re-exported store types.
+pub(crate) mod accounts;
 mod config;
 pub mod keychain;
 

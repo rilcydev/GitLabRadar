@@ -1,0 +1,20 @@
+{
+  "accounts": [
+    {
+      "id": "0f8b7f4e-1c2d-4e5a-9b6f-3a2c1d0e9f81",
+      "name": "Work",
+      "instanceUrl": "https://gitlab.com",
+      "username": "cyril",
+      "avatarUrl": "https://gitlab.com/uploads/user/avatar/42/avatar.png",
+      "isActive": true
+    },
+    {
+      "id": "7d2c9a1b-6e5f-4a3b-8c7d-2b1a0f9e8d7c",
+      "name": "Personal",
+      "instanceUrl": "https://gitlab.example.org",
+      "username": "ctournier",
+      "avatarUrl": null,
+      "isActive": false
+    }
+  ]
+}

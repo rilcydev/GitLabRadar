@@ -1,0 +1,11 @@
+{
+  "__internal__": {
+    "migrations": {
+      "1638500000000-migrate-config.js": true
+    }
+  },
+  "refreshInterval": 30000,
+  "theme": "dark",
+  "watchedProjectIds": [42, 7],
+  "showCommentedMRs": true
+}
