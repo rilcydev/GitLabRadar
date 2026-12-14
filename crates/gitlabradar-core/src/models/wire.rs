@@ -171,6 +171,15 @@ pub struct GitLabApprovalsResponse {
     pub approvals_left: i64,
 }
 
+/// Note object consumed by `gitlab.ts` `checkUserMentionedInMR` (only
+/// `system` and `body` are read).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", default)]
+pub struct GitLabNoteResponse {
+    pub system: bool,
+    pub body: String,
+}
+
 /// `namespace` nested object of `GitLabProject` in `src/main/api/gitlab.ts`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", default)]

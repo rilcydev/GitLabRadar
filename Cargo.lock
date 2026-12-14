@@ -2140,6 +2140,7 @@ dependencies = [
 name = "gitlabradar-core"
 version = "0.2.9"
 dependencies = [
+ "futures",
  "reqwest",
  "security-framework",
  "serde",
