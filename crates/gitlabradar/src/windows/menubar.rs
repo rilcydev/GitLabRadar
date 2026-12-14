@@ -39,6 +39,7 @@ use gpui_kit::{
 
 mod fmt;
 mod mrs;
+mod pipelines;
 mod tabs;
 
 use crate::state::RadarModel;
@@ -480,7 +481,9 @@ impl MenubarView {
                 Arc::clone(&self.accounts),
                 cx,
             ),
-            TabKind::Pipelines | TabKind::Releases | TabKind::Untag => {
+            // Task 18: the real pipelines tab (rows, chips, jobs, dismiss).
+            TabKind::Pipelines => pipelines::render_tab(&self.model, Arc::clone(&self.config), cx),
+            TabKind::Releases | TabKind::Untag => {
                 tabs::tab_placeholder(self.active_tab, counts[self.active_tab.ix()], theme)
             }
         };
@@ -996,10 +999,10 @@ mod tests {
             window.render_frame(cx);
             // TabBar children carry integer element ids (their strip index).
             window.click(1usize, cx);
-            assert_eq!(
-                window.find("tab-body-pipelines").label(),
-                Some("Pipelines tab lands in Task 18")
-            );
+            // Task 18: the real pipelines tab (the canned pipeline 10
+            // renders; its empty project fields exercise the title fallback
+            // chain's 'Pipeline' step).
+            assert!(window.try_find("pipeline-row-10").is_some());
             assert!(window.try_find("tab-body-mrs").is_none());
         })
         .expect("window alive");

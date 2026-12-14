@@ -216,6 +216,34 @@ impl RadarModel {
         self.recalculate_and_apply_status(config, cx);
     }
 
+    /// Hides one pipeline: appends its id to the config `dismissedPipelines`
+    /// list (idempotent, TS `GITLAB_DISMISS_PIPELINE`, handlers.ts:143-152)
+    /// and recomputes the tray status from the now-smaller visible set.
+    /// Unlike the MR handlers, nothing here clears `doneActions` — the TS
+    /// pipeline dismissal (`createDismissalContext`) never touches the MR
+    /// tab's done-flash map.
+    pub fn dismiss_pipeline(
+        &mut self,
+        pipeline_id: i64,
+        config: &ConfigStore,
+        cx: &mut Context<Self>,
+    ) {
+        config.update(|config| {
+            if !config.dismissed_pipelines.contains(&pipeline_id) {
+                config.dismissed_pipelines.push(pipeline_id);
+            }
+        });
+        self.recalculate_and_apply_status(config, cx);
+    }
+
+    /// Restores every hidden pipeline: empties `dismissedPipelines` (TS
+    /// `GITLAB_RESTORE_PIPELINES`, handlers.ts:154-161) and recomputes the
+    /// tray status.
+    pub fn restore_pipelines(&mut self, config: &ConfigStore, cx: &mut Context<Self>) {
+        config.update(|config| config.dismissed_pipelines.clear());
+        self.recalculate_and_apply_status(config, cx);
+    }
+
     /// MR-tab "Assign me" / "Add me as reviewer" write (TS
     /// `GITLAB_ASSIGN_MR`/`GITLAB_ADD_REVIEWER`): assigns/adds the picked
     /// member — `None` is the dropdown's "Me" row, resolved through
