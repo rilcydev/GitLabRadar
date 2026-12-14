@@ -13,7 +13,7 @@ use futures::future::join_all;
 
 use super::GitLabClient;
 use crate::models::wire::{GitLabApprovalsResponse, GitLabNoteResponse};
-use crate::models::{MergeRequest, MergeRequestAuthor};
+use crate::models::{MergeRequest, MergeRequestAuthor, MrNote};
 use crate::CoreResult;
 
 /// Approval state of one merge request (TS `ApprovalState`).
@@ -40,6 +40,41 @@ impl GitLabClient {
             approved_by: res.approved_by.into_iter().map(|a| a.user).collect(),
             approvals_required: res.approvals_required,
         })
+    }
+
+    /// Newest 20 notes of an MR, system notes dropped, authors mapped with
+    /// the TS panel's fallbacks (TS `getMRNotes` + the
+    /// `GITLAB_GET_MR_NOTES` handler's filter/map). Same endpoint and query
+    /// as [`Self::is_user_mentioned`]. Unlike the TS IPC handler — which
+    /// swallows failures and returns `[]` — the error is surfaced so the
+    /// comments panel can show its error state (Task 17 fix).
+    pub async fn mr_notes(&self, project_id: i64, iid: i64) -> CoreResult<Vec<MrNote>> {
+        let notes: Vec<GitLabNoteResponse> = self
+            .get_json(
+                &format!("/projects/{project_id}/merge_requests/{iid}/notes"),
+                &[
+                    ("per_page".into(), "20".into()),
+                    ("sort".into(), "desc".into()),
+                    ("order_by".into(), "created_at".into()),
+                ],
+            )
+            .await?;
+        Ok(notes
+            .into_iter()
+            .filter(|note| !note.system)
+            .map(|note| {
+                let mut author = note.author;
+                if author.name.is_empty() {
+                    author.name = "Unknown".to_string();
+                }
+                MrNote {
+                    id: note.id,
+                    body: note.body,
+                    author,
+                    created_at: note.created_at,
+                }
+            })
+            .collect())
     }
 
     /// Fetches the newest 20 notes of an MR (TS `getMRNotes`) and reports

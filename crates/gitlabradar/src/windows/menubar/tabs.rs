@@ -6,7 +6,7 @@
 //! dismissed ids), and the collapse-when-empty section rule from
 //! `MergeRequestsTab.tsx` (applied to sections generally).
 
-use gpui_kit::base::test_support::Observed;
+use gpui_kit::base::ObservedElement;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::Theme;
 use gpui_kit::prelude::*;
@@ -15,8 +15,9 @@ use gpui_kit::{
     SharedString, Stateful, TestSupportExt as _, Window,
 };
 
-/// [`row_card`]'s registered row element.
-type ObservedRow = Observed<Stateful<Div>>;
+/// [`row_card`]'s registered row element (`Observed` under test-support,
+/// the plain element otherwise).
+type ObservedRow = ObservedElement<Stateful<Div>>;
 
 use gitlabradar_core::polling::{RadarSnapshot, UntagSnapshot};
 

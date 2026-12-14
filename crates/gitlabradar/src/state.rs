@@ -3,14 +3,16 @@
 //! 14-15) render live data and dispatch commands through one owner.
 
 use std::cell::Cell;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use gitlabradar_core::gitlab::GitLabClient;
-use gitlabradar_core::models::{MergeRequest, UpdateInfo};
+use gitlabradar_core::models::{MergeRequest, MrNote, PipelineUser, UpdateInfo};
 use gitlabradar_core::notifications::RadarEvent;
 use gitlabradar_core::polling::{calculate_status, PollingHandle, RadarSnapshot, UntagSnapshot};
 use gitlabradar_core::store::{AccountsStore, ConfigStore};
-use gpui_kit::{Context, Entity, Global};
+use gpui_kit::{Context, Entity, FocusHandle, Global, Window};
 
 use crate::single_instance::PrimaryInstance;
 
@@ -53,11 +55,91 @@ pub struct RadarModel {
     /// Same observability contract for the tray-status recalculations the
     /// MR tab's dismiss/restore commands dispatch ([`Self::status_recalculations`]).
     status_recalculations: Cell<u64>,
-    /// Same observability contract for the "me" member actions (MR tab
-    /// "Assign me"/"Add me as reviewer"): the command spawns a background
-    /// GitLab write; the counter observes the dispatch without network.
+    /// Same observability contract for the MR tab member actions (the
+    /// assign/reviewer picker): the command spawns a background GitLab
+    /// write; the counter observes the dispatch without network.
     assign_me_requests: Cell<u64>,
     add_reviewer_requests: Cell<u64>,
+    /// Floating comments panel state (TSX `NotesPanelState`): open for one
+    /// (project, iid) or closed. Fetch status rides along.
+    notes_panel: Option<NotesPanel>,
+    /// Assign/reviewer member picker (TSX `DropdownState`), incl. the
+    /// client-side search query and the search field's focus handle.
+    member_picker: Option<MemberPicker>,
+    /// (mr_id, action) pairs showing the transient "Done" button state
+    /// (TSX `doneActions`): set on a successful write, cleared ~1s later,
+    /// on any new snapshot (TSX clears on `data.mergeRequests`), and on
+    /// dismiss/restore (TSX clears in the handlers).
+    done_actions: HashSet<(i64, MemberAction)>,
+}
+
+/// Fetch/render status of the floating comments panel (TSX
+/// `NotesPanelState.status`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotesStatus {
+    Loading,
+    Empty,
+    Error,
+    Loaded(Vec<MrNote>),
+}
+
+/// Open comments panel (TSX `NotesPanelState`, minus the viewport
+/// coordinates the GPUI port does not need — the panel renders inline under
+/// the owning row).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotesPanel {
+    pub project_id: i64,
+    pub mr_iid: i64,
+    pub status: NotesStatus,
+}
+
+/// Which write the member picker performs (TSX `DropdownKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemberAction {
+    Assign,
+    AddReviewer,
+}
+
+impl MemberAction {
+    /// TSX button label — `+ Assign` / `+ Reviewer` (index.html:2864-2873).
+    pub fn label(self) -> &'static str {
+        match self {
+            MemberAction::Assign => "Assign",
+            MemberAction::AddReviewer => "Reviewer",
+        }
+    }
+}
+
+/// Fetch/interaction status of the member picker (TSX
+/// `DropdownState.status`; `Loaded` carries the member list the search box
+/// filters client-side).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PickerStatus {
+    Loading,
+    Empty,
+    Error,
+    Loaded(Vec<PipelineUser>),
+    Updating,
+    /// The write after a member pick failed (TSX `itemError`).
+    ItemError,
+}
+
+/// Open member picker (TSX `DropdownState`, minus the viewport coordinates
+/// — the picker renders inline under the owning row's action buttons).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemberPicker {
+    pub mr_id: i64,
+    pub project_id: i64,
+    pub mr_iid: i64,
+    pub account_id: String,
+    pub action: MemberAction,
+    pub status: PickerStatus,
+    /// Client-side search filter (TSX `query`), edited through the search
+    /// field's key handling.
+    pub query: String,
+    /// Focus handle of the search field, created at open (and focused) so
+    /// keystrokes land in the filter without a click first (TSX `autoFocus`).
+    pub focus: FocusHandle,
 }
 
 impl RadarModel {
@@ -83,6 +165,9 @@ impl RadarModel {
             status_recalculations: Cell::new(0),
             assign_me_requests: Cell::new(0),
             add_reviewer_requests: Cell::new(0),
+            notes_panel: None,
+            member_picker: None,
+            done_actions: HashSet::new(),
         }
     }
 
@@ -117,6 +202,8 @@ impl RadarModel {
                 config.dismissed_mrs.push(mr_id);
             }
         });
+        // TSX `handleDismiss` clears `doneActions`.
+        self.done_actions.clear();
         self.recalculate_and_apply_status(config, cx);
     }
 
@@ -124,18 +211,26 @@ impl RadarModel {
     /// `GITLAB_RESTORE_MRS`) and recomputes the tray status.
     pub fn restore_mrs(&mut self, config: &ConfigStore, cx: &mut Context<Self>) {
         config.update(|config| config.dismissed_mrs.clear());
+        // TSX `handleRestoreAll` clears `doneActions`.
+        self.done_actions.clear();
         self.recalculate_and_apply_status(config, cx);
     }
 
-    /// MR-tab "Assign me" (TS `GITLAB_ASSIGN_MR` with the `[0]` "me"
-    /// sentinel): assigns the owning account's current user to the MR.
+    /// MR-tab "Assign me" / "Add me as reviewer" write (TS
+    /// `GITLAB_ASSIGN_MR`/`GITLAB_ADD_REVIEWER`): assigns/adds the picked
+    /// member — `None` is the dropdown's "Me" row, resolved through
+    /// `validate_token` (TS `resolveUserIds`' `client.getCurrentUser()`).
     /// Builds a one-off [`GitLabClient`] from the account's stored data —
-    /// the TS handler loops over all active accounts because the renderer
-    /// does not send the account id, while the Rust [`MergeRequest`] carries
-    /// its `account_id`, so the loop collapses to one exact lookup.
-    pub fn assign_me(
+    /// the TS handlers loop over all active accounts because the renderer
+    /// does not send the account id, while [`MemberPicker`] carries the
+    /// owning MR's `account_id`, so the loop collapses to one exact lookup.
+    /// Success closes the picker, flashes "Done" on the button (TSX
+    /// `doneActions`, cleared ~1s later) and refreshes (TS handlers call
+    /// `pollingService.refresh()`); failure shows the picker's error state
+    /// for 2s (TSX `itemError` + `setTimeout`).
+    pub fn select_member(
         &mut self,
-        mr: &MergeRequest,
+        member_id: Option<i64>,
         accounts: &AccountsStore,
         cx: &mut Context<Self>,
     ) {
@@ -166,48 +261,116 @@ impl RadarModel {
     fn request_member_action(
         &mut self,
         mr: &MergeRequest,
-        accounts: &AccountsStore,
         action: MemberAction,
+        accounts: &AccountsStore,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(account) = accounts.get_by_id(&mr.account_id) else {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.member_picker = Some(MemberPicker {
+            mr_id: mr.id,
+            project_id: mr.project_id,
+            mr_iid: mr.iid,
+            account_id: mr.account_id.clone(),
+            action,
+            status: PickerStatus::Loading,
+            query: String::new(),
+            focus,
+        });
+        cx.notify();
+        let (project_id, mr_iid) = (mr.project_id, mr.iid);
+        let Some(client) = client_for(accounts, &mr.account_id) else {
+            // No usable account for this MR: the member fetch cannot even
+            // start — the picker's fetch-error state (TSX "Error loading
+            // members"), auto-closed after 2s like the empty state.
+            if let Some(picker) = &mut self.member_picker {
+                if picker.project_id == project_id
+                    && picker.mr_iid == mr_iid
+                    && picker.action == action
+                {
+                    picker.status = PickerStatus::Error;
+                }
+            }
+            schedule_member_picker_close(project_id, mr_iid, action, cx);
+            cx.notify();
             return;
         };
-        if !account.is_active {
-            return;
-        }
-        let Some(token) = accounts.token(&mr.account_id) else {
-            return;
-        };
-        let client = GitLabClient::new(&account.instance_url, &token, mr.account_id.clone());
-        let (project_id, iid) = (mr.project_id, mr.iid);
+        let (tx, rx) = async_channel::bounded(1);
+        GITLAB_RUNTIME.spawn(async move {
+            let _ = tx.send(client.project_members(project_id).await).await;
+        });
         cx.spawn(async move |model, cx| {
-            // TS `resolveUserIds` resolves the "me" sentinel through
-            // `client.getCurrentUser()` per action; the core client exposes
-            // the same lookup via `validate_token` (which caches the id).
-            // Unlike the TS handler — which proceeds with an empty id list
-            // when the lookup fails and would wipe the assignee/reviewer
-            // sets — bail out instead.
-            let Some(user) = client.validate_token().await else {
+            let Ok(members) = rx.recv().await else {
                 return;
             };
-            let updated = match action {
-                MemberAction::Assign => {
-                    client
-                        .assign_merge_request(project_id, iid, &[user.id])
-                        .await
+            let _ = model.update(cx, |model, cx| {
+                if let Some(picker) = &mut model.member_picker {
+                    if picker.project_id == project_id
+                        && picker.mr_iid == mr_iid
+                        && picker.action == action
+                    {
+                        picker.status = if members.is_empty() {
+                            PickerStatus::Empty
+                        } else {
+                            PickerStatus::Loaded(members)
+                        };
+                    }
                 }
-                MemberAction::AddReviewer => {
-                    client
-                        .add_reviewer_to_merge_request(project_id, iid, &[user.id])
-                        .await
+                if let Some(picker) = &model.member_picker {
+                    if matches!(picker.status, PickerStatus::Empty) {
+                        schedule_member_picker_close(project_id, mr_iid, action, cx);
+                    }
                 }
-            };
-            if updated {
-                let _ = model.update(cx, |model, _| model.refresh_now());
-            }
+                cx.notify();
+            });
         })
         .detach();
+    }
+
+    /// Closes the member picker (outside click in TS; Escape here).
+    pub fn close_member_picker(&mut self, cx: &mut Context<Self>) {
+        if self.member_picker.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Search-field edits (TSX `query` state): text in (one character per
+    /// keystroke), or backspace. The member list filters client-side at
+    /// render time.
+    pub fn push_member_query(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some(picker) = &mut self.member_picker {
+            picker.query.push_str(text);
+            cx.notify();
+        }
+    }
+
+    pub fn backspace_member_query(&mut self, cx: &mut Context<Self>) {
+        if let Some(picker) = &mut self.member_picker {
+            picker.query.pop();
+            cx.notify();
+        }
+    }
+
+    /// Open comments panel, if any.
+    pub fn notes_panel(&self) -> Option<&NotesPanel> {
+        self.notes_panel.as_ref()
+    }
+
+    /// Open member picker, if any.
+    pub fn member_picker(&self) -> Option<&MemberPicker> {
+        self.member_picker.as_ref()
+    }
+
+    /// The search field's focus handle while the picker is open.
+    pub fn picker_focus(&self) -> Option<&FocusHandle> {
+        self.member_picker.as_ref().map(|picker| &picker.focus)
+    }
+
+    /// Whether the row's assign/reviewer button flashes "Done" (TSX
+    /// `doneKinds`).
+    pub fn is_done(&self, mr_id: i64, action: MemberAction) -> bool {
+        self.done_actions.contains(&(mr_id, action))
     }
 
     /// Recomputes the tray status from the current snapshot and the fresh
@@ -305,6 +468,8 @@ impl RadarModel {
     ) {
         self.snapshot = snapshot;
         self.untag = untag;
+        // TSX clears `doneActions` on every `data.mergeRequests` change.
+        self.done_actions.clear();
         cx.notify();
     }
 
@@ -351,4 +516,32 @@ pub async fn pump(
 enum MemberAction {
     Assign,
     AddReviewer,
+}
+
+/// Auto-closes an empty/failed picker after 2s if nothing else happened to
+/// it (TSX `setTimeout(() => setDropdown(null), 2000)`).
+fn schedule_member_picker_close(
+    project_id: i64,
+    mr_iid: i64,
+    action: MemberAction,
+    cx: &mut Context<'_, RadarModel>,
+) {
+    cx.spawn(async move |model, cx| {
+        cx.background_executor().timer(Duration::from_secs(2)).await;
+        let _ = model.update(cx, |model, cx| {
+            let close = matches!(
+                &model.member_picker,
+                Some(picker)
+                    if picker.project_id == project_id
+                        && picker.mr_iid == mr_iid
+                        && picker.action == action
+                        && matches!(picker.status, PickerStatus::Empty | PickerStatus::ItemError)
+            );
+            if close {
+                model.member_picker = None;
+                cx.notify();
+            }
+        });
+    })
+    .detach();
 }

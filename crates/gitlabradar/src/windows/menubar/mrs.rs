@@ -26,15 +26,15 @@
 
 use std::sync::Arc;
 
-use crate::state::RadarModel;
-use gitlabradar_core::models::{MergeRequest, MergeRequestAuthor, UserRole};
+use crate::state::{MemberAction, MemberPicker, NotesPanel, NotesStatus, PickerStatus, RadarModel};
+use gitlabradar_core::models::{MergeRequest, MergeRequestAuthor, MrNote, PipelineUser, UserRole};
 use gitlabradar_core::store::{AccountsStore, ConfigStore};
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::{Sizable as _, Size as ComponentSize, Theme};
 use gpui_kit::{
-    div, px, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _,
+    div, px, AnyElement, App, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _,
 };
 
 use super::fmt;
@@ -87,6 +87,38 @@ const SECTIONS: [MrSection; 5] = [
     },
 ];
 
+/// TSX loading state (`mrs-loading`): centered "Loading merge requests…"
+/// with the spinner glyph standing in for the CSS-animated ring (no
+/// animations in gpui — noted in the task report).
+fn loading_state(theme: &Theme) -> AnyElement {
+    div()
+        .id("mrs-loading")
+        .test_support()
+        .aria_label("Loading merge requests...")
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .py(px(48.0))
+        .px_6()
+        .child(
+            div()
+                .size(px(40.0))
+                .rounded_full()
+                .border_3()
+                .border_color(theme.colors.border)
+                .bg(theme.colors.magenta.opacity(0.2)),
+        )
+        .child(
+            div()
+                .text_size(px(14.0))
+                .text_color(theme.colors.muted_foreground)
+                .child("Loading merge requests..."),
+        )
+        .into_any_element()
+}
+
 fn orange(theme: &Theme) -> Hsla {
     theme.colors.yellow
 }
@@ -118,6 +150,11 @@ pub fn render_tab(
 ) -> AnyElement {
     let theme = Theme::global(cx);
     let snapshot = model.read(cx).snapshot();
+    // TSX: the whole tab shows the loading state until the first poll
+    // settles (TS `data.isLoading` → `RadarSnapshot.loading`).
+    if snapshot.loading {
+        return loading_state(theme);
+    }
     // TSX `visibleMRs = data.mergeRequests.filter(mr => !dismissedMRIds.includes(mr.id))`.
     let dismissed: Vec<i64> = config.get().dismissed_mrs.clone();
     let visible: Vec<&MergeRequest> = snapshot
@@ -162,7 +199,7 @@ pub fn render_tab(
         )
         .icon_color((section.accent)(theme));
         for mr in &items {
-            block = block.child(row(mr, &config, &accounts, model, theme));
+            block = block.child(row(mr, &config, &accounts, model, cx, theme));
         }
         root = root.children(block.render(theme));
     }
@@ -283,13 +320,18 @@ fn empty_state(has_accounts: bool, theme: &Theme) -> AnyElement {
 /// One MR row — `MergeRequestRow.tsx` transcribed: age accent bar, author
 /// header (avatar, name/@username, notes badge, age badge, dismiss), title
 /// with draft prefix, subtitle (project !iid, conflicts, approvals),
-/// branches, people stacks and the "me" action buttons. Clicking anywhere
-/// outside an interactive child opens the MR (TS `onOpen`).
+/// branches, people stacks, action buttons, and — when open for this MR —
+/// the comments panel / member picker rendered inline beneath the row (the
+/// TS portals them to `document.body`; a GPUI window has no DOM to portal
+/// to, so they anchor under the owning row instead — interaction details
+/// unchanged). Clicking anywhere outside an interactive child opens the MR
+/// and closes both overlays (TS row `onOpen` + the document-click closer).
 fn row(
     mr: &MergeRequest,
     config: &Arc<ConfigStore>,
     accounts: &Arc<AccountsStore>,
     model: &Entity<RadarModel>,
+    cx: &App,
     theme: &Theme,
 ) -> AnyElement {
     let id = mr.id;
@@ -298,15 +340,35 @@ fn row(
     // skip both, like the TS falsy path.
     let age = created_at(mr).map(fmt::age_class);
 
-    let show_assign_me = mr.user_role == UserRole::Unassigned && mr.assignees.is_empty();
-    // index.html:2858-2860 — the + Reviewer button gates on its own list
-    // being empty, for every role.
-    let show_reviewer_me = mr.reviewers.is_empty();
+    // index.html:2858,2860,2866 — the actions block renders when EITHER
+    // list is empty; each button independently gates on its own list.
+    let show_assign_btn = mr.assignees.is_empty() && mr.user_role == UserRole::Unassigned;
+    let show_reviewer_btn = mr.reviewers.is_empty();
+    let show_actions = show_assign_btn || show_reviewer_btn;
+
+    let model_state = model.read(cx);
+    let notes_open = matches!(
+        model_state.notes_panel(),
+        Some(panel) if panel.project_id == mr.project_id && panel.mr_iid == mr.iid
+    );
+    let picker_open = matches!(
+        model_state.member_picker(),
+        Some(picker) if picker.project_id == mr.project_id && picker.mr_iid == mr.iid
+    );
 
     let mut card = tabs::row_card(SharedString::from(format!("mr-row-{id}")), theme)
         .on_click({
+            let model = model.clone();
             let url = mr.web_url.clone();
-            move |_, _, cx| cx.open_url(&url)
+            move |_, _, cx| {
+                // TS: the click bubbles to `document`, whose handler closes
+                // the open dropdown and notes panel.
+                model.update(cx, |model, cx| {
+                    model.close_notes(cx);
+                    model.close_member_picker(cx);
+                });
+                cx.open_url(&url);
+            }
         })
         .relative();
 
@@ -323,25 +385,40 @@ fn row(
     }
 
     let mut content = div().flex().flex_col().flex_1().min_w_0().w_full();
-    content = content.child(row_header(mr, model, config, theme));
+    content = content.child(row_header(mr, model, config, accounts, theme));
     content = content.child(title_row(mr, theme));
     content = content.child(subtitle_row(mr, theme));
     content = content.child(branch_row(mr, theme));
     if let Some(people) = people_row(mr, theme) {
         content = content.child(people);
     }
-    if show_assign_me || show_reviewer_me {
+    if show_actions {
         content = content.child(action_row(
             mr,
-            show_assign_me,
-            show_reviewer_me,
+            show_assign_btn,
+            show_reviewer_btn,
             accounts,
             model,
+            cx,
             theme,
         ));
     }
 
     card = card.child(content);
+
+    // Inline overlays for this MR (TSX portal popovers, anchored under the
+    // owning row instead — see the module doc).
+    if notes_open {
+        if let Some(panel) = model_state.notes_panel() {
+            card = card.child(notes_panel_ui(panel, model, theme));
+        }
+    }
+    if picker_open {
+        if let Some(picker) = model_state.member_picker() {
+            card = card.child(member_picker_ui(picker, accounts, model, theme));
+        }
+    }
+
     card.into_any_element()
 }
 
@@ -351,6 +428,7 @@ fn row_header(
     mr: &MergeRequest,
     model: &Entity<RadarModel>,
     config: &Arc<ConfigStore>,
+    accounts: &Arc<AccountsStore>,
     theme: &Theme,
 ) -> AnyElement {
     let id = mr.id;
@@ -382,7 +460,7 @@ fn row_header(
     );
     let mut right = div().ml_auto().flex().items_center().gap_1p5();
     if mr.user_notes_count > 0 {
-        right = right.child(notes_badge(mr, theme));
+        right = right.child(notes_badge(mr, model, accounts, theme));
     }
     right = right.children(time_badge(mr, theme));
     right = right.child(
@@ -444,10 +522,15 @@ fn author_avatar(author: &MergeRequestAuthor, theme: &Theme) -> impl IntoElement
         .child(avatar)
 }
 
-/// TSX `.notes-badge`: purple pill, amber when you are mentioned. The TSX
-/// badge opens the notes panel — not ported (see module doc) — so this
-/// renders read-only.
-fn notes_badge(mr: &MergeRequest, theme: &Theme) -> AnyElement {
+/// TSX `.notes-badge` (`index.html:2825-2827`): purple pill, amber when you
+/// are mentioned; clicking toggles the comments panel for this MR (TSX
+/// `onToggleNotes`).
+fn notes_badge(
+    mr: &MergeRequest,
+    model: &Entity<RadarModel>,
+    accounts: &Arc<AccountsStore>,
+    theme: &Theme,
+) -> AnyElement {
     let mentioned = mr.user_mentioned_in_notes;
     let (bg, border, fg) = if mentioned {
         (
@@ -484,6 +567,7 @@ fn notes_badge(mr: &MergeRequest, theme: &Theme) -> AnyElement {
         .text_size(px(10.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
+        .cursor_pointer()
         // Glyph stands in for the TSX chat SVG; icons/assets are wired in
         // Task 23.
         .child(format!(
@@ -491,6 +575,17 @@ fn notes_badge(mr: &MergeRequest, theme: &Theme) -> AnyElement {
             mr.user_notes_count,
             if mentioned { " @" } else { "" }
         ))
+        .on_click({
+            let mr = mr.clone();
+            let model = model.clone();
+            let accounts = Arc::clone(accounts);
+            move |_, _, cx| {
+                // TSX: stopPropagation — the row must not open, and the
+                // document-click closer must not run.
+                cx.stop_propagation();
+                model.update(cx, |model, cx| model.toggle_notes(&mr, &accounts, cx));
+            }
+        })
         .into_any_element()
 }
 
@@ -761,8 +856,9 @@ fn people_group(
     )
 }
 
-/// TSX mini avatar (20px, `-6px` overlap from the second one on).
-fn mini_avatar(person: &MergeRequestAuthor, overlap: bool) -> impl IntoElement {
+/// TSX mini avatar (20px, `-6px` overlap from the second one on) — shared
+/// by the people stacks, the approvers and the picker rows.
+fn mini_avatar(name: &str, avatar_url: &str, overlap: bool) -> impl IntoElement {
     let mut avatar =
         Avatar::new()
             .with_size(ComponentSize::Size(px(20.0)))
@@ -771,8 +867,8 @@ fn mini_avatar(person: &MergeRequestAuthor, overlap: bool) -> impl IntoElement {
             } else {
                 person.name.clone()
             });
-    if !person.avatar_url.is_empty() {
-        avatar = avatar.src(person.avatar_url.clone());
+    if !avatar_url.is_empty() {
+        avatar = avatar.src(avatar_url.to_string());
     }
     if overlap {
         avatar = avatar.ml(px(-6.0));
@@ -798,66 +894,73 @@ fn overflow_chip(count: usize, theme: &Theme) -> impl IntoElement {
         .child(format!("+{count}"))
 }
 
-/// TSX `.mr-actions`: the "me" action buttons — "Assign me" only on
-/// Unassigned-role rows (brief's gate) that also have no assignees (the
-/// TSX button's own gate), "Add me as reviewer" wherever the reviewer list
-/// is empty (the TSX `+ Reviewer` gate).
+/// TSX `.mr-actions`: "+ Assign" (Unassigned-role rows without assignees —
+/// the brief's role gate intersected with the TSX button's own empty-list
+/// gate) and "+ Reviewer" (reviewer list empty, every role). Both open the
+/// member picker; a just-completed action flashes the green "Done" state
+/// until the refresh repopulates the lists (TSX `doneKinds`/`DoneContent`).
 fn action_row(
     mr: &MergeRequest,
-    show_assign_me: bool,
-    show_reviewer_me: bool,
+    show_assign_btn: bool,
+    show_reviewer_btn: bool,
     accounts: &Arc<AccountsStore>,
     model: &Entity<RadarModel>,
+    cx: &App,
     theme: &Theme,
 ) -> AnyElement {
+    let state = model.read(cx);
     div()
         .flex()
         .items_center()
         .gap_1p5()
         .mt(px(8.0))
-        .children(show_assign_me.then(|| {
+        .children(show_assign_btn.then(|| {
             member_action_button(
                 SharedString::from(format!("mr-assign-me-{}", mr.id)),
-                "+ Assign me",
-                {
-                    let mr = mr.clone();
-                    let accounts = Arc::clone(accounts);
-                    let model = model.clone();
-                    move |_, _, cx| {
-                        // TSX: stopPropagation so the row does not open.
-                        cx.stop_propagation();
-                        model.update(cx, |model, cx| model.assign_me(&mr, &accounts, cx));
-                    }
-                },
+                mr,
+                MemberAction::Assign,
+                state.is_done(mr.id, MemberAction::Assign),
+                accounts,
+                model,
                 theme,
             )
         }))
-        .children(show_reviewer_me.then(|| {
+        .children(show_reviewer_btn.then(|| {
             member_action_button(
                 SharedString::from(format!("mr-reviewer-me-{}", mr.id)),
-                "+ Add me as reviewer",
-                {
-                    let mr = mr.clone();
-                    let accounts = Arc::clone(accounts);
-                    let model = model.clone();
-                    move |_, _, cx| {
-                        cx.stop_propagation();
-                        model.update(cx, |model, cx| model.add_me_reviewer(&mr, &accounts, cx));
-                    }
-                },
+                mr,
+                MemberAction::AddReviewer,
+                state.is_done(mr.id, MemberAction::AddReviewer),
+                accounts,
+                model,
                 theme,
             )
         }))
         .into_any_element()
 }
 
-/// TSX `.mr-action-btn`: small dashed-border ghost button, purple on hover.
+/// TSX `.mr-action-btn` (+ `DONE_STYLE`/`DoneContent` while the action's
+/// success is flashing): small dashed-border ghost button, purple on hover,
+/// green "✓ Done" while done. Clicking opens the member picker for the
+/// action.
 fn member_action_button(
     id: SharedString,
-    label: &'static str,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut App) + 'static,
+    mr: &MergeRequest,
+    action: MemberAction,
+    done: bool,
+    accounts: &Arc<AccountsStore>,
+    model: &Entity<RadarModel>,
     theme: &Theme,
 ) -> AnyElement {
+    // The done flash pins green; otherwise purple-on-hover (TSX
+    // `DONE_STYLE` inline override wins over the hover rule in the TS too —
+    // it re-renders the button with inline green styling).
+    let (border, fg) = if done {
+        (theme.colors.green, theme.colors.green)
+    } else {
+        (theme.colors.border, theme.colors.muted_foreground)
+    };
+    let label = action.label();
     div()
         .id(id)
         .test_support()
@@ -871,15 +974,19 @@ fn member_action_button(
         .rounded(px(6.0))
         .border_1()
         .border_dashed()
-        .border_color(theme.colors.border)
+        .border_color(border)
         .text_size(px(10.0))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.colors.muted_foreground)
+        .text_color(fg)
         .hover(move |style| {
-            style
-                .bg(theme.colors.magenta.opacity(0.1))
-                .border_color(theme.colors.magenta)
-                .text_color(theme.colors.magenta)
+            if done {
+                style
+            } else {
+                style
+                    .bg(theme.colors.magenta.opacity(0.1))
+                    .border_color(theme.colors.magenta)
+                    .text_color(theme.colors.magenta)
+            }
         })
         .child(label)
         .on_click(on_click)
@@ -1087,6 +1194,9 @@ mod tests {
 
     // ---- failing UI tests (Step 1) ---------------------------------------
 
+        // Sleep lets the tokio-side HTTP finish; run_until_parked drains the
+        // GPUI continuations (the channel recv → model update) afterwards.
+            cx.run_until_parked();
     #[gpui_kit::test]
     fn sections_render_in_ts_order_with_the_right_rows(cx: &mut TestAppContext) {
         let (handle, _model, _config, _accounts) = host_window(cx, "sections");

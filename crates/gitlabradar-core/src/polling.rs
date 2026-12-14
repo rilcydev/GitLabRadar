@@ -68,10 +68,16 @@ pub struct RadarSnapshot {
     pub last_updated: Timestamp,
     pub status: TrayStatus,
     pub error: Option<String>,
+    /// Task 17 fix, additive: `true` only before the first poll settles —
+    /// the MR/pipelines/releases tabs gate their "Loading…" state on it
+    /// (TS `Data.isLoading`, index.html:2331: starts true, flips false once
+    /// the first loadData settles — success OR failure — or the first
+    /// `data:updated` push arrives, and never flips back).
+    pub loading: bool,
 }
 
 impl RadarSnapshot {
-    /// TS `lastData` initializer: empty, gray, no error.
+    /// TS `lastData` initializer: empty, gray, no error, still loading.
     pub fn empty() -> Self {
         Self {
             merge_requests: Vec::new(),
@@ -80,6 +86,7 @@ impl RadarSnapshot {
             last_updated: Timestamp::now(),
             status: TrayStatus::Gray,
             error: None,
+            loading: true,
         }
     }
 }
@@ -233,7 +240,13 @@ impl PollingEngine {
         let outcome = self.collect().await;
         let mut events = Vec::new();
         let snapshot = match outcome {
-            Outcome::NoAccounts => RadarSnapshot::empty(),
+            // The first poll settles (TS index.html:3855/:3875 flip
+            // isLoading false on success OR failure; the NoAccounts early
+            // return settles too) — `loading` never flips back.
+            Outcome::NoAccounts => RadarSnapshot {
+                loading: false,
+                ..RadarSnapshot::empty()
+            },
             Outcome::Failed(message) => {
                 // TS catch path: previous data kept, only the error flag,
                 // timestamp and gray status change.
@@ -241,6 +254,7 @@ impl PollingEngine {
                 previous.last_updated = Timestamp::now();
                 previous.status = TrayStatus::Gray;
                 previous.error = Some(message);
+                previous.loading = false;
                 previous
             }
             Outcome::Data(data) => {
@@ -282,6 +296,7 @@ impl PollingEngine {
                     last_updated: Timestamp::now(),
                     status,
                     error: None,
+                    loading: false,
                 };
                 // TS runs cleanNotificationCache after the data lands.
                 self.notify.clean();

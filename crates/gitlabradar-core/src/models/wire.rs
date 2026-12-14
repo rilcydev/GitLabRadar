@@ -171,13 +171,19 @@ pub struct GitLabApprovalsResponse {
     pub approvals_left: i64,
 }
 
-/// Note object consumed by `gitlab.ts` `checkUserMentionedInMR` (only
-/// `system` and `body` are read).
+/// Note object of `/projects/{p}/merge_requests/{i}/notes`, consumed by
+/// `checkUserMentionedInMR` (only `system` and `body`) and by
+/// [`crate::gitlab::GitLabClient::mr_notes`] (Task 17 fix: the full shape
+/// the comments panel renders — `id`, `body`, `system`, `author`,
+/// `created_at`; snake_case GitLab wire, `default` for lenient parsing).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", default)]
 pub struct GitLabNoteResponse {
+    pub id: i64,
     pub system: bool,
     pub body: String,
+    pub author: crate::models::MergeRequestAuthor,
+    pub created_at: String,
 }
 
 /// `namespace` nested object of `GitLabProject` in `src/main/api/gitlab.ts`.

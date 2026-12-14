@@ -758,6 +758,8 @@ mod tests {
         use gitlabradar_core::models::Pipeline;
         use tabs::fixtures;
         let mut snapshot = RadarSnapshot::empty();
+        // Post-first-poll state (the engine clears `loading` on publish).
+        snapshot.loading = false;
         snapshot.merge_requests = vec![fixtures::mr(1), fixtures::mr(2)];
         snapshot.pipelines = vec![Pipeline {
             id: 10,

@@ -38,6 +38,21 @@ pub enum MergeRequestState {
     Merged,
 }
 
+/// One human comment of an MR, as the comments panel renders it (Task 17
+/// fix). Domain shape of `GitLabNoteResponse` after the TS panel's filter —
+/// `GITLAB_GET_MR_NOTES` (handlers.ts:164-187) drops system notes and maps
+/// the author with `'Unknown'`/`''` fallbacks, so this struct carries no
+/// `system` flag. Single snake_case struct (GitLab wire == domain here;
+/// no camelCase rename needed, unlike `MergeRequest`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", default)]
+pub struct MrNote {
+    pub id: i64,
+    pub body: String,
+    pub author: MergeRequestAuthor,
+    pub created_at: String,
+}
+
 /// Transcribed from `mergeRequest.ts` `MergeRequest`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

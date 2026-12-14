@@ -664,3 +664,19 @@ async fn spawn_handle_polls_publishes_and_emits_events() {
         "auto-exclusion persisted to config: {persisted}"
     );
 }
+
+#[test]
+fn snapshot_starts_loading_until_the_first_poll_publishes() {
+    // index.html:2331: isLoading starts true and flips false once the first
+    // loadData settles — success OR failure — never flipping back.
+    assert!(RadarSnapshot::empty().loading);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    // No accounts → the engine's earliest possible settle (NoAccounts path).
+    let accounts = Arc::new(AccountsStore::load(dir.path()).expect("accounts store"));
+    let config = Arc::new(ConfigStore::load(dir.path()).expect("config store"));
+    let engine = PollingEngine::new(accounts, config, NotifyState::default());
+
+    let snapshot = futures::executor::block_on(engine.refresh_once());
+    assert!(!snapshot.loading);
+}
