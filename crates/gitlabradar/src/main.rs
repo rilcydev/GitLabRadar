@@ -12,12 +12,12 @@ use std::time::Duration;
 use gitlabradar::single_instance::{self, Instance};
 use gitlabradar::state::{AppState, AppStores, RadarModel};
 use gitlabradar::tray::{TrayCallbacks, TrayController, TrayGlobal};
+use gitlabradar::windows::apply_theme;
 use gitlabradar::windows::menubar::{clamped_size, MenubarWindow};
+use gitlabradar::windows::prefs::PrefsWindow;
 use gitlabradar_core::migrate::migrate_if_needed;
-use gitlabradar_core::models::Theme as CoreTheme;
 use gitlabradar_core::polling::TrayStatus;
 use gitlabradar_core::store::{AccountsStore, ConfigStore};
-use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, AppContext as _};
 
 fn main() -> ExitCode {
@@ -243,15 +243,13 @@ fn mount_tray(cx: &mut App) {
     tray.update(cx, |tray, cx| tray.set_status(cx, status));
 }
 
-/// Menu/click reactions. `open_prefs` logs until the preferences window
-/// exists (Task 21); `check_updates` logs until Task 22 wires the real
-/// check; `refresh` polls now.
+/// Menu/click reactions. `open_prefs` opens (or focuses) the preferences
+/// window; `check_updates` logs until Task 22 wires the real check;
+/// `refresh` polls now.
 fn tray_callbacks() -> TrayCallbacks {
     TrayCallbacks {
         open_popup: Arc::new(MenubarWindow::toggle),
-        open_prefs: Arc::new(|_cx| {
-            eprintln!("gitlabradar: preferences requested (window lands in Task 21)");
-        }),
+        open_prefs: Arc::new(PrefsWindow::open),
         refresh: Arc::new(|cx| {
             let model = cx.global::<AppState>().model.clone();
             model.update(cx, |model, _| model.refresh_now());
@@ -263,12 +261,3 @@ fn tray_callbacks() -> TrayCallbacks {
     }
 }
 
-/// Applies the configured theme; `system` tracks the macOS appearance.
-/// Task 21 re-applies live when preferences change it.
-fn apply_theme(theme: CoreTheme, cx: &mut App) {
-    match theme {
-        CoreTheme::System => Theme::sync_system_appearance(None, cx),
-        CoreTheme::Light => Theme::change(ThemeMode::Light, None, cx),
-        CoreTheme::Dark => Theme::change(ThemeMode::Dark, None, cx),
-    }
-}

@@ -9,3 +9,4 @@ pub mod keychain;
 
 pub use accounts::AccountsStore;
 pub use config::ConfigStore;
+pub use keychain::{KeychainStore, TokenStore};

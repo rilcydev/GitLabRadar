@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
 use crate::models::GitLabAccount;
-use crate::store::keychain;
+use crate::store::keychain::{KeychainStore, TokenStore};
 use crate::CoreResult;
 
 /// File name used by the TS accounts electron-store (`name: 'accounts'`).
@@ -26,12 +26,22 @@ const ACCOUNTS_TMP: &str = "accounts.json.tmp";
 pub struct AccountsStore {
     path: PathBuf,
     accounts: Mutex<Vec<GitLabAccount>>,
+    /// Token backend, boxed so tests can substitute an in-memory map
+    /// ([`TokenStore`]); production uses the macOS Keychain.
+    tokens: Box<dyn TokenStore>,
 }
 
 impl AccountsStore {
-    /// Loads `dir/accounts.json`. A missing or unreadable file yields an empty
+    /// Production constructor: loads `dir/accounts.json` and stores tokens in
+    /// the macOS Keychain. A missing or unreadable file yields an empty
     /// store (unreadable/corrupt is logged to stderr and never a hard failure).
-    pub fn load(dir: &Path) -> CoreResult<Self> {
+    pub fn with_keychain(dir: &Path) -> CoreResult<Self> {
+        Self::with_token_store(dir, Box::new(KeychainStore))
+    }
+
+    /// Like [`Self::with_keychain`], but the token backend is injected —
+    /// the headless-test seam ([`TokenStore`]).
+    pub fn with_token_store(dir: &Path, tokens: Box<dyn TokenStore>) -> CoreResult<Self> {
         let path = dir.join(ACCOUNTS_FILE);
         let accounts = match fs::read_to_string(&path) {
             Ok(raw) => match serde_json::from_str::<AccountsFile>(&raw) {
@@ -56,6 +66,7 @@ impl AccountsStore {
         Ok(Self {
             path,
             accounts: Mutex::new(accounts),
+            tokens,
         })
     }
 
@@ -87,7 +98,7 @@ impl AccountsStore {
     /// once the GitLab `/user` call returns, and new accounts start active.
     pub fn add(&self, name: &str, instance_url: &str, token: &str) -> CoreResult<GitLabAccount> {
         let id = Uuid::new_v4().to_string();
-        keychain::save_token(&id, token)?;
+        self.tokens.save(&id, token)?;
         let account = GitLabAccount {
             id,
             name: name.to_string(),
@@ -141,17 +152,24 @@ impl AccountsStore {
             );
         }
         drop(accounts);
-        if let Err(err) = keychain::delete_token(id) {
+        if let Err(err) = self.tokens.delete(id) {
             eprintln!("accounts: keychain delete failed for {id}: {err}");
         }
         true
     }
 
-    /// Keychain token for `id`, like TS `getToken()`: a missing item or a
-    /// Keychain failure yields `None` (the failure is logged).
+    /// Stores (or replaces) the Keychain token for an existing account —
+    /// the preferences window's token re-entry flow for accounts migrated
+    /// without one.
+    pub fn set_token(&self, id: &str, token: &str) -> CoreResult<()> {
+        self.tokens.save(id, token)
+    }
+
+    /// Token for `id`, like TS `getToken()`: a missing item or a backend
+    /// failure yields `None` (the failure is logged).
     pub fn token(&self, id: &str) -> Option<String> {
-        keychain::get_token(id).unwrap_or_else(|err| {
-            eprintln!("accounts: keychain read failed for {id}: {err}");
+        self.tokens.get(id).unwrap_or_else(|err| {
+            eprintln!("accounts: token read failed for {id}: {err}");
             None
         })
     }

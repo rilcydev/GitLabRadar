@@ -61,10 +61,26 @@ pub struct RadarModel {
     assign_me_requests: Cell<u64>,
     add_reviewer_requests: Cell<u64>,
     /// Same observability contract for the untag tab's "Reset exclusions"
-    /// ([`Self::clear_untag_exclusions`]): the command clears the config
-    /// list and triggers an untag-only refresh; the counter observes the
-    /// dispatch without waiting for the pass to land.
+    /// ([`Self::clear_untag_exclusions`]) and the preferences window's
+    /// per-project exclusion removal ([`Self::remove_untag_exclusion`]):
+    /// the commands clear/trim the config list and trigger an untag-only
+    /// refresh; the counter observes the dispatch without waiting for the
+    /// pass to land.
     untag_refresh_requests: Cell<u64>,
+    /// Same observability contract for the cadence restarts the
+    /// preferences window dispatches ([`Self::restart_interval`], the
+    /// refresh-interval and interface-mode selects; TS restarts on both).
+    interval_restarts: Cell<u64>,
+    /// Same observability contract for the preferences window's
+    /// "Send a test notification" button ([`Self::send_test_notification`],
+    /// TS `APP_SEND_TEST_NOTIFICATION`). Task 22 replaces the stub with the
+    /// real notification send.
+    test_notification_requests: Cell<u64>,
+    /// Same observability contract for the preferences window's
+    /// "Check for updates" button ([`Self::request_update_check`], TS
+    /// `APP_GET_AVAILABLE_UPDATE`). Task 22 fills `update_info` from the
+    /// real check.
+    update_check_requests: Cell<u64>,
     /// Floating comments panel state (TSX `NotesPanelState`): open for one
     /// (project, iid) or closed. Fetch status rides along.
     notes_panel: Option<NotesPanel>,
@@ -219,6 +235,9 @@ impl RadarModel {
             assign_me_requests: Cell::new(0),
             add_reviewer_requests: Cell::new(0),
             untag_refresh_requests: Cell::new(0),
+            interval_restarts: Cell::new(0),
+            test_notification_requests: Cell::new(0),
+            update_check_requests: Cell::new(0),
             notes_panel: None,
             member_picker: None,
             done_actions: HashSet::new(),
@@ -833,8 +852,30 @@ impl RadarModel {
         self.polling.refresh_now();
     }
 
-    /// Re-reads the refresh interval from config and restarts the cadence.
+    /// How many cadence restarts ([`Self::restart_interval`]) dispatched
+    /// through this model.
+    pub fn interval_restart_requests(&self) -> u64 {
+        self.interval_restarts.get()
+    }
+
+    /// How many test-notification requests ([`Self::send_test_notification`])
+    /// went through this model.
+    pub fn test_notification_requests(&self) -> u64 {
+        self.test_notification_requests.get()
+    }
+
+    /// How many update checks ([`Self::request_update_check`]) went through
+    /// this model.
+    pub fn update_check_requests(&self) -> u64 {
+        self.update_check_requests.get()
+    }
+
+    /// Re-reads the refresh interval from config and restarts the cadence
+    /// (the preferences window's refresh-interval select; TS also restarts
+    /// on an interface-mode change, which the callers dispatch the same way
+    /// — the pass re-reads both settings).
     pub fn restart_interval(&self) {
+        self.interval_restarts.set(self.interval_restarts.get() + 1);
         self.polling.restart_interval();
     }
 
@@ -937,7 +978,7 @@ pub async fn pump(
 /// polling engine runs its own runtime thread for the same reason. Created
 /// on first use, shared by every panel/picker/write fetch; results cross
 /// back to the GPUI executor over channels.
-static GITLAB_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+pub(crate) static GITLAB_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -946,8 +987,9 @@ static GITLAB_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
 
 /// One-off authenticated client for an account, or `None` without an active
 /// account/token (the TS handlers skip exactly those in their account
-/// loops).
-fn client_for(accounts: &AccountsStore, account_id: &str) -> Option<GitLabClient> {
+/// loops). Shared with the preferences window's Projects page (search runs
+/// against every active account, `GITLAB_SEARCH_PROJECTS`).
+pub(crate) fn client_for(accounts: &AccountsStore, account_id: &str) -> Option<GitLabClient> {
     let account = accounts.get_by_id(account_id)?;
     if !account.is_active {
         return None;
