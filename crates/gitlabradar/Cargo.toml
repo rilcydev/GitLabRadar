@@ -4,6 +4,7 @@ version = "0.2.9"
 edition = "2021"
 
 [dependencies]
+jiff.workspace = true
 gitlabradar-core = { path = "../gitlabradar-core" }
 gpui-kit = { workspace = true }
 tray-icon = { workspace = true }

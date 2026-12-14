@@ -3,8 +3,10 @@
 //! persisted to config (`menubarWindowWidth`/`menubarWindowHeight`).
 //!
 //! Port of `src/main/tray.ts` `toggleMenuWindow`/`positionWindow` and the
-//! `MenubarApp.tsx` outer layout (header placeholder + empty tab strip +
-//! empty body; Task 16 fills the tab strip).
+//! `MenubarApp.tsx` outer layout: header with refresh, tab strip with
+//! counts, per-tab body placeholders (real tabs: Tasks 17-19) and the
+//! footer status row. Submodules: [`fmt`] (formatters ported from
+//! `format.ts`) and [`tabs`] (tab kinds, strip, shared scaffolding).
 //!
 //! Lifecycle: `MenubarWindow::mount` opens the panel hidden once and parks
 //! the handle in the [`MenubarGlobal`]; every later toggle/show reuses it,
@@ -24,16 +26,26 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gitlabradar_core::store::ConfigStore;
+use gitlabradar_core::models::ViewMode;
+use gitlabradar_core::polling::TrayStatus;
+use gitlabradar_core::store::{AccountsStore, ConfigStore};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    actions, component::Theme, div, point, px, size, App, Bounds, Context, FocusHandle, Global,
-    KeyBinding, Pixels, Render, SharedString, Size, Subscription, TitlebarOptions, WeakEntity,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    actions, component::Theme, div, point, px, size, white, AnyElement, App, Bounds, Context,
+    Entity, FocusHandle, FontWeight, Global, KeyBinding, Pixels, Render, Role, SharedString, Size,
+    Subscription, TestSupportExt as _, TitlebarOptions, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 
-// The Esc reaction: hides the popup (the window stays alive).
-actions!(gitlabradar, [HideMenubar]);
+mod fmt;
+mod tabs;
+
+use crate::state::RadarModel;
+use tabs::TabKind;
+
+// Reactions bound on the popup's root element: Esc hides the popup (the
+// window stays alive); Cmd+R triggers an immediate poll.
+actions!(gitlabradar, [HideMenubar, RefreshRadar]);
 
 /// Key context the Esc binding matches against (the popup's root element).
 const KEY_CONTEXT: &str = "Menubar";
@@ -74,12 +86,32 @@ pub struct MenubarGlobal(Option<MenubarWindow>);
 impl Global for MenubarGlobal {}
 
 impl MenubarWindow {
-    /// Opens the popup hidden and registers the Esc binding. Resolves the
-    /// handle into [`MenubarGlobal`] once the window exists.
-    pub fn mount(width: f64, height: f64, config: Arc<ConfigStore>, cx: &mut App) {
-        cx.bind_keys([KeyBinding::new("escape", HideMenubar, Some(KEY_CONTEXT))]);
+    /// Opens the popup hidden and registers the Esc and Cmd+R bindings.
+    /// Resolves the handle into [`MenubarGlobal`] once the window exists.
+    pub fn mount(
+        width: f64,
+        height: f64,
+        config: Arc<ConfigStore>,
+        accounts: Arc<AccountsStore>,
+        model: Entity<RadarModel>,
+        cx: &mut App,
+    ) {
+        cx.bind_keys([
+            KeyBinding::new("escape", HideMenubar, Some(KEY_CONTEXT)),
+            KeyBinding::new("cmd-r", RefreshRadar, Some(KEY_CONTEXT)),
+        ]);
         let task = gpui_kit::open_window(popup_options(width, height), cx, move |window, cx| {
-            cx.new(|cx| MenubarView::new(width, height, Arc::clone(&config), window, cx))
+            cx.new(|cx| {
+                MenubarView::new(
+                    width,
+                    height,
+                    Arc::clone(&config),
+                    Arc::clone(&accounts),
+                    model.clone(),
+                    window,
+                    cx,
+                )
+            })
         });
         cx.spawn(async move |cx| {
             let Ok((_handle, view)) = task.await else {
@@ -173,8 +205,9 @@ pub fn clamped_size(config_width: f64, config_height: f64) -> (f64, f64) {
     )
 }
 
-/// The popup's root view: placeholder shell (header + empty tab strip +
-/// empty body) with the blur-hide and resize-persist observers attached.
+/// The popup's root view: header (title + refresh button), tab strip with
+/// counts, per-tab body and footer, with the blur-hide, resize-persist and
+/// model observers attached.
 struct MenubarView {
     focus: FocusHandle,
     /// Logical visibility, mirrored from/to the native panel by
@@ -184,7 +217,16 @@ struct MenubarView {
     /// Current content size (starts from config, updated on resize).
     size: Size<Pixels>,
     config: Arc<ConfigStore>,
+    /// Accounts store; `has_accounts()` gates the tab strip like TSX
+    /// `data.hasAccounts` gates `tabsDisplay`.
+    accounts: Arc<AccountsStore>,
+    /// Live radar state: snapshot reads and the refresh command.
+    model: Entity<RadarModel>,
+    /// Developer tab currently shown (`activeTab` in `MenubarApp.tsx`).
+    active_tab: TabKind,
     persist_scheduled: bool,
+    /// Re-renders whenever the engine publishes a new snapshot.
+    _model_watch: Option<Subscription>,
     _blur_watch: Option<Subscription>,
     _resize_watch: Option<Subscription>,
 }
@@ -194,18 +236,21 @@ impl MenubarView {
         width: f64,
         height: f64,
         config: Arc<ConfigStore>,
+        accounts: Arc<AccountsStore>,
+        model: Entity<RadarModel>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         // Held for the view's lifetime: dropping a subscription unregisters
-        // the observer (and blur-hide / resize-persist with it).
+        // the observer (and blur-hide / resize-persist / model-watch with it).
         let _blur_watch = Some(cx.observe_window_activation(window, |this, window, cx| {
             this.on_activation_changed(window, cx);
         }));
         let _resize_watch = Some(cx.observe_window_bounds(window, |this, window, cx| {
             this.on_bounds_changed(window, cx);
         }));
+        let _model_watch = Some(cx.observe(&model, |_, _, cx| cx.notify()));
 
         // The transparent-titlebar trick keeps the standard buttons around;
         // a menubar popup wants none of them.
@@ -220,10 +265,36 @@ impl MenubarView {
             visible: false,
             size: size(px(width as f32), px(height as f32)),
             config,
+            accounts,
+            model,
+            active_tab: TabKind::MergeRequests,
             persist_scheduled: false,
+            _model_watch,
             _blur_watch,
             _resize_watch,
         }
+    }
+
+    /// Badge counts for the four tabs, straight off the model's snapshots
+    /// and the dismissed lists in config (see [`tabs::tab_counts`]).
+    fn tab_counts(&self, cx: &Context<Self>) -> [usize; 4] {
+        let model = self.model.read(cx);
+        let snapshot = model.snapshot();
+        let untag = model.untag();
+        let config = self.config.get();
+        tabs::tab_counts(
+            &snapshot,
+            &untag,
+            &config.dismissed_mrs,
+            &config.dismissed_pipelines,
+            &config.dismissed_releases,
+        )
+    }
+
+    /// Dispatches an immediate poll through the model — the refresh button
+    /// and the Cmd+R action land here (TS `handleRefresh`).
+    fn refresh(&self, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, _| model.refresh_now());
     }
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -321,44 +392,136 @@ impl MenubarView {
                 div()
                     .text_size(px(13.0))
                     .text_color(theme.colors.foreground)
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child("GitLabRadar"),
             )
-            // Status dot placeholder; Task 16 replaces the header with the
-            // account avatar/status row from `MenubarApp.tsx`.
             .child(
                 div()
-                    .id("menubar-header-status")
-                    .size(px(8.0))
-                    .rounded_full()
-                    .bg(theme.colors.muted_foreground),
+                    .id("refresh-btn")
+                    .test_support()
+                    .aria_label("Refresh")
+                    .cursor_pointer()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(theme.radius)
+                    .text_size(px(14.0))
+                    .text_color(theme.colors.muted_foreground)
+                    .hover(move |style| {
+                        style
+                            .bg(theme.colors.secondary)
+                            .text_color(theme.colors.foreground)
+                    })
+                    // Glyph stands in for the TSX SVG arrow; icons/assets are
+                    // wired in Task 23.
+                    .child("↻")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
     }
 
-    fn render_tab_strip(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_tab_strip(&self, counts: [usize; 4], cx: &Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx);
-        div()
-            .id("menubar-tabs")
-            .flex()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(theme.colors.border)
-        // Empty until Task 16 mounts the tab strip.
+        let view = cx.entity().downgrade();
+        tabs::tab_strip(self.active_tab, counts, theme, move |kind, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.active_tab = kind;
+                cx.notify();
+            });
+        })
     }
 
-    fn render_body(&self, cx: &Context<Self>) -> impl IntoElement {
+    /// Red banner carrying the poll error; naturally dismissed by the next
+    /// successful poll republishing an error-free snapshot.
+    fn render_error_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let theme = Theme::global(cx);
+        let error = self.model.read(cx).snapshot().error.clone()?;
+        Some(
+            div()
+                .id("error-banner")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(error.clone())
+                .mx_3()
+                .mt_2()
+                .px_2()
+                .py_1p5()
+                .rounded(theme.radius)
+                .bg(theme.colors.red)
+                .text_color(white())
+                .text_size(px(11.0))
+                .child(error)
+                .into_any_element(),
+        )
+    }
+
+    fn render_body(&self, counts: [usize; 4], cx: &Context<Self>) -> impl IntoElement {
+        let theme = Theme::global(cx);
+        let body = div().id("menubar-body").flex_1().overflow_y_scroll().p_3();
+        if !self.accounts.has_accounts() {
+            return body
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.colors.muted_foreground)
+                        .child("No accounts configured yet."),
+                )
+                .into_any_element();
+        }
+        if self.config.get().view_mode == ViewMode::ProductOwner {
+            // Task 20 replaces this placeholder with the real PO view; the
+            // tab strip is hidden for the mode (TSX `tabsDisplay`).
+            return body.child(tabs::po_placeholder(theme)).into_any_element();
+        }
+        body.child(tabs::tab_placeholder(
+            self.active_tab,
+            counts[self.active_tab.ix()],
+            theme,
+        ))
+        .into_any_element()
+    }
+
+    /// Footer status row: connection dot plus the "Updated x ago" label
+    /// (TSX footer; the label uses `fmt::age` per the Task 16 brief instead
+    /// of the TSX "Updated at HH:MM").
+    fn render_footer(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = Theme::global(cx);
+        let snapshot = self.model.read(cx).snapshot();
+        let updated = fmt::age(snapshot.last_updated);
+        let dot_color = if snapshot.error.is_some() {
+            theme.colors.red
+        } else if snapshot.status == TrayStatus::Gray {
+            theme.colors.muted_foreground
+        } else {
+            theme.colors.green
+        };
         div()
-            .id("menubar-body")
-            .flex_1()
-            .overflow_y_scroll()
-            .p_3()
+            .id("menubar-footer")
+            .flex()
+            .items_center()
+            .px_3()
+            .py_2()
+            .border_t_1()
+            .border_color(theme.colors.border)
             .child(
                 div()
-                    .text_size(px(12.0))
-                    .text_color(theme.colors.muted_foreground)
-                    .child("No accounts configured yet."),
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .id("status-dot")
+                            .size(px(8.0))
+                            .rounded_full()
+                            .bg(dot_color),
+                    )
+                    .child(
+                        div()
+                            .id("footer-updated")
+                            .test_support()
+                            .aria_label(format!("Updated {updated} ago"))
+                            .text_size(px(11.0))
+                            .text_color(theme.colors.muted_foreground)
+                            .child(format!("Updated {updated} ago")),
+                    ),
             )
     }
 }
@@ -366,12 +529,18 @@ impl MenubarView {
 impl Render for MenubarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx);
+        let counts = self.tab_counts(cx);
+        let show_tabs =
+            self.accounts.has_accounts() && self.config.get().view_mode == ViewMode::Developer;
         div()
             .id("menubar-root")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &HideMenubar, window, cx| {
                 this.hide(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RefreshRadar, _, cx| {
+                this.refresh(cx);
             }))
             .size_full()
             .flex()
@@ -382,8 +551,10 @@ impl Render for MenubarView {
             .border_color(theme.colors.border)
             .bg(theme.colors.background)
             .child(self.render_header(cx))
-            .child(self.render_tab_strip(cx))
-            .child(self.render_body(cx))
+            .children(show_tabs.then(|| self.render_tab_strip(counts, cx)))
+            .children(self.render_error_banner(cx))
+            .child(self.render_body(counts, cx))
+            .child(self.render_footer(cx))
     }
 }
 
@@ -530,7 +701,8 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::test::TestWindowExt;
+    use gitlabradar_core::polling::{RadarSnapshot, UntagSnapshot};
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
     use gpui_kit::TestAppContext;
 
     fn store(width: f64, height: f64) -> Arc<ConfigStore> {
@@ -541,6 +713,67 @@ mod tests {
             config.menubar_window_height = height;
         });
         Arc::new(store)
+    }
+
+    const ACCOUNTS_JSON: &str = r#"{"accounts":[{"id":"a1","name":"Test","instanceUrl":"https://gitlab.example","username":"user","avatarUrl":null,"isActive":true}]}"#;
+
+    /// Fresh per-test store pair (process id keeps parallel tests apart).
+    /// Pass `with_account` to pre-seed `accounts.json` — it must land on
+    /// disk BEFORE the store loads (the store never re-reads the file).
+    fn stores(name: &str, with_account: bool) -> (Arc<ConfigStore>, Arc<AccountsStore>) {
+        let dir =
+            std::env::temp_dir().join(format!("gitlabradar-menubar-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test data dir");
+        if with_account {
+            std::fs::write(dir.join("accounts.json"), ACCOUNTS_JSON).expect("accounts fixture");
+        }
+        (
+            Arc::new(ConfigStore::load(&dir).expect("config store loads")),
+            Arc::new(AccountsStore::load(&dir).expect("accounts store loads")),
+        )
+    }
+
+    /// Engine over an empty data dir (no accounts, no HTTP) wrapped in a
+    /// model that never spawns the production pump.
+    fn hermetic_model(cx: &mut TestAppContext, name: &str) -> Entity<RadarModel> {
+        let handle = gitlabradar_core::polling::spawn(std::env::temp_dir().join(format!(
+            "gitlabradar-menubar-model-{name}-{}",
+            std::process::id()
+        )));
+        cx.new(|_| RadarModel::seeded(handle))
+    }
+
+    /// Canned radar state: 2 MRs, 1 pipeline, 1 release — the brief's
+    /// fixture — plus a fresh `last_updated` so the footer reads "now".
+    fn canned_snapshot() -> Arc<RadarSnapshot> {
+        use gitlabradar_core::models::Pipeline;
+        use tabs::fixtures;
+        let mut snapshot = RadarSnapshot::empty();
+        snapshot.merge_requests = vec![fixtures::mr(1), fixtures::mr(2)];
+        snapshot.pipelines = vec![Pipeline {
+            id: 10,
+            ..Default::default()
+        }];
+        snapshot.releases = vec![fixtures::release(20)];
+        Arc::new(snapshot)
+    }
+
+    fn canned_untag(snapshot: &RadarSnapshot) -> Arc<UntagSnapshot> {
+        use gitlabradar_core::models::UntagProject;
+        Arc::new(UntagSnapshot {
+            untag_projects: vec![UntagProject::default(), UntagProject::default()],
+            excluded_count: 0,
+            last_updated: snapshot.last_updated,
+        })
+    }
+
+    fn apply_canned(model: &Entity<RadarModel>, cx: &mut impl gpui_kit::AppContext) {
+        let snapshot = canned_snapshot();
+        let untag = canned_untag(&snapshot);
+        model.update(cx, |model, cx| {
+            model.apply_snapshots(snapshot, untag, cx);
+        });
     }
 
     #[test]
@@ -575,8 +808,13 @@ mod tests {
     fn view_is_hidden_at_construction_with_configured_size(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let config = store(500.0, 650.0);
+        let accounts = Arc::new(
+            AccountsStore::load(tempfile::tempdir().expect("tempdir").path())
+                .expect("accounts store loads"),
+        );
+        let model = hermetic_model(cx, "hidden");
         let handle = cx.open_window(size(px(500.0), px(650.0)), |window, cx| {
-            MenubarView::new(500.0, 650.0, config, window, cx)
+            MenubarView::new(500.0, 650.0, config, accounts, model, window, cx)
         });
         handle
             .update(cx, |view, _window, _cx| {
@@ -592,7 +830,8 @@ mod tests {
     #[gpui_kit::test]
     fn toggle_show_and_blur_drive_the_visible_state(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let config = store(DEFAULT_MENUBAR_WINDOW_WIDTH, DEFAULT_MENUBAR_WINDOW_HEIGHT);
+        let (config, accounts) = stores("toggle", false);
+        let model = hermetic_model(cx, "toggle");
         let handle = cx.open_window(
             size(
                 px(DEFAULT_MENUBAR_WINDOW_WIDTH as f32),
@@ -603,6 +842,8 @@ mod tests {
                     DEFAULT_MENUBAR_WINDOW_WIDTH,
                     DEFAULT_MENUBAR_WINDOW_HEIGHT,
                     config,
+                    accounts,
+                    model,
                     window,
                     cx,
                 )
@@ -638,7 +879,8 @@ mod tests {
         cx.update(|cx| {
             cx.bind_keys([KeyBinding::new("escape", HideMenubar, Some(KEY_CONTEXT))]);
         });
-        let config = store(DEFAULT_MENUBAR_WINDOW_WIDTH, DEFAULT_MENUBAR_WINDOW_HEIGHT);
+        let (config, accounts) = stores("escape", false);
+        let model = hermetic_model(cx, "escape");
         let handle = cx.open_window(
             size(
                 px(DEFAULT_MENUBAR_WINDOW_WIDTH as f32),
@@ -649,6 +891,8 @@ mod tests {
                     DEFAULT_MENUBAR_WINDOW_WIDTH,
                     DEFAULT_MENUBAR_WINDOW_HEIGHT,
                     config,
+                    accounts,
+                    model,
                     window,
                     cx,
                 )
@@ -667,5 +911,185 @@ mod tests {
         handle
             .update(cx, |view, _, _| assert!(!view.visible))
             .expect("window alive");
+    }
+
+    /// Shell fixture: an account configured so the developer tab strip
+    /// shows, plus the model carrying the canned snapshot.
+    fn shell_window(
+        cx: &mut TestAppContext,
+        name: &str,
+        configure: impl FnOnce(&ConfigStore),
+    ) -> (
+        gpui_kit::WindowHandle<MenubarView>,
+        Entity<RadarModel>,
+        Arc<AccountsStore>,
+    ) {
+        cx.update(gpui_kit::init);
+        let (config, accounts) = stores(name, true);
+        configure(&config);
+        let model = hermetic_model(cx, name);
+        apply_canned(&model, cx);
+        let handle = cx.open_window(
+            size(
+                px(DEFAULT_MENUBAR_WINDOW_WIDTH as f32),
+                px(DEFAULT_MENUBAR_WINDOW_HEIGHT as f32),
+            ),
+            |window, cx| {
+                MenubarView::new(
+                    DEFAULT_MENUBAR_WINDOW_WIDTH,
+                    DEFAULT_MENUBAR_WINDOW_HEIGHT,
+                    config,
+                    Arc::clone(&accounts),
+                    model.clone(),
+                    window,
+                    cx,
+                )
+            },
+        );
+        (handle, model, accounts)
+    }
+
+    #[gpui_kit::test]
+    fn tab_strip_renders_four_tabs_with_snapshot_counts(cx: &mut TestAppContext) {
+        let (handle, _model, _accounts) = shell_window(cx, "tabs", |_| {});
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // Four tabs, verbatim labels.
+            assert!(window.try_find_by_label("MRs").is_some());
+            assert!(window.try_find_by_label("Pipelines").is_some());
+            assert!(window.try_find_by_label("Releases").is_some());
+            assert!(window.try_find_by_label("Untag").is_some());
+            // Counts straight off the canned snapshot (2 MRs / 1 / 1 / 2).
+            assert_eq!(window.find("tab-badge-mrs").label(), Some("2"));
+            assert_eq!(window.find("tab-badge-pipelines").label(), Some("1"));
+            assert_eq!(window.find("tab-badge-releases").label(), Some("1"));
+            assert_eq!(window.find("tab-badge-untag").label(), Some("2"));
+            // MRs is the active tab; its placeholder body is mounted.
+            assert_eq!(
+                window.find("tab-body-mrs").label(),
+                Some("MRs tab lands in Task 17")
+            );
+            // Footer carries the "Updated x ago" label.
+            assert_eq!(
+                window.find("footer-updated").label(),
+                Some("Updated now ago")
+            );
+        })
+        .expect("window alive");
+    }
+
+    #[gpui_kit::test]
+    fn clicking_a_tab_switches_the_active_body(cx: &mut TestAppContext) {
+        let (handle, model, _accounts) = shell_window(cx, "switch", |_| {});
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // TabBar children carry integer element ids (their strip index).
+            window.click(1usize, cx);
+            assert_eq!(
+                window.find("tab-body-pipelines").label(),
+                Some("Pipelines tab lands in Task 18")
+            );
+            assert!(window.try_find("tab-body-mrs").is_none());
+        })
+        .expect("window alive");
+        model.update(cx, |model, _| {
+            assert_eq!(model.snapshot().pipelines.len(), 1);
+        });
+        handle
+            .update(cx, |view, _, _| {
+                assert_eq!(view.active_tab, TabKind::Pipelines);
+            })
+            .expect("window alive");
+    }
+
+    #[gpui_kit::test]
+    fn error_banner_renders_the_poll_error(cx: &mut TestAppContext) {
+        let (handle, model, _accounts) = shell_window(cx, "banner", |_| {});
+        let mut errored = (*canned_snapshot()).clone();
+        errored.error = Some("GitLab unreachable".to_string());
+        model.update(cx, |model, cx| {
+            model.apply_snapshots(Arc::new(errored), canned_untag(&RadarSnapshot::empty()), cx);
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("error-banner").label(),
+                Some("GitLab unreachable")
+            );
+        })
+        .expect("window alive");
+    }
+
+    #[gpui_kit::test]
+    fn cmd_r_and_the_refresh_button_dispatch_refresh_now(cx: &mut TestAppContext) {
+        let (handle, model, _accounts) = shell_window(cx, "refresh", |_| {});
+        model.update(cx, |model, _| assert_eq!(model.refresh_requests(), 0));
+        // The keymap is registered by `MenubarWindow::mount` in production;
+        // the test window is opened directly, so bind it here the same way.
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new("cmd-r", RefreshRadar, Some(KEY_CONTEXT))]);
+        });
+        handle
+            .update(cx, |view, window, cx| view.show(window, cx))
+            .expect("window alive");
+        // Cmd+R (root key context, focus taken by `show`).
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.press("cmd-r", cx);
+        })
+        .expect("window alive");
+        model.update(cx, |model, _| assert_eq!(model.refresh_requests(), 1));
+        // The toolbar button runs the same model command.
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("refresh-btn", cx);
+        })
+        .expect("window alive");
+        model.update(cx, |model, _| assert_eq!(model.refresh_requests(), 2));
+    }
+
+    #[gpui_kit::test]
+    fn po_mode_hides_the_tab_strip_and_shows_the_po_placeholder(cx: &mut TestAppContext) {
+        let (handle, _model, _accounts) = shell_window(cx, "po", |config| {
+            config.update(|config| config.view_mode = ViewMode::ProductOwner);
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("menubar-tabs").is_none());
+            assert!(window.try_find_by_label("MRs").is_none());
+            assert_eq!(
+                window.find("po-placeholder").label(),
+                Some("Product Owner view lands in Task 20")
+            );
+        })
+        .expect("window alive");
+    }
+
+    #[gpui_kit::test]
+    fn no_accounts_hides_the_tab_strip(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (config, accounts) = stores("no-accounts", false);
+        let model = hermetic_model(cx, "no-accounts");
+        let handle = cx.open_window(
+            size(
+                px(DEFAULT_MENUBAR_WINDOW_WIDTH as f32),
+                px(DEFAULT_MENUBAR_WINDOW_HEIGHT as f32),
+            ),
+            |window, cx| {
+                MenubarView::new(
+                    DEFAULT_MENUBAR_WINDOW_WIDTH,
+                    DEFAULT_MENUBAR_WINDOW_HEIGHT,
+                    config,
+                    accounts,
+                    model,
+                    window,
+                    cx,
+                )
+            },
+        );
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("menubar-tabs").is_none());
+            assert!(window.try_find("po-placeholder").is_none());
+        })
+        .expect("window alive");
     }
 }

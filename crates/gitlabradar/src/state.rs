@@ -2,6 +2,7 @@
 //! snapshots inside a GPUI entity, so the tray, menubar and windows (Tasks
 //! 14-15) render live data and dispatch commands through one owner.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use gitlabradar_core::models::UpdateInfo;
@@ -42,6 +43,12 @@ pub struct RadarModel {
     untag: Arc<UntagSnapshot>,
     update_info: Option<UpdateInfo>,
     polling: PollingHandle,
+    /// Observability for headless UI tests: how many times
+    /// [`RadarModel::refresh_now`] was called through this model. The
+    /// command itself always goes straight to the engine's control channel
+    /// (same behavior in test and production); the counter only adds a way
+    /// to observe the dispatch, since a `PollingHandle` cannot be spied on.
+    refresh_requests: Cell<u64>,
 }
 
 impl RadarModel {
@@ -63,7 +70,14 @@ impl RadarModel {
             untag: polling.untag_snapshot(),
             update_info: None,
             polling,
+            refresh_requests: Cell::new(0),
         }
+    }
+
+    /// How many [`RadarModel::refresh_now`] dispatches went through this
+    /// model (test observation; see the field doc).
+    pub fn refresh_requests(&self) -> u64 {
+        self.refresh_requests.get()
     }
 
     /// Latest published radar snapshot.
@@ -89,6 +103,7 @@ impl RadarModel {
 
     /// Triggers an immediate poll cycle.
     pub fn refresh_now(&self) {
+        self.refresh_requests.set(self.refresh_requests.get() + 1);
         self.polling.refresh_now();
     }
 

@@ -185,12 +185,15 @@ fn run() -> ExitCode {
 /// come from the config (defaults 420×560), clamped to the Electron
 /// envelope.
 fn mount_menubar(cx: &mut App) {
-    let config = cx.global::<AppState>().stores.config.clone();
+    let state = cx.global::<AppState>();
+    let config = state.stores.config.clone();
+    let accounts = state.stores.accounts.clone();
+    let model = state.model.clone();
     let (width, height) = {
         let config = config.get();
         clamped_size(config.menubar_window_width, config.menubar_window_height)
     };
-    MenubarWindow::mount(width, height, config, cx);
+    MenubarWindow::mount(width, height, config, accounts, model, cx);
 }
 
 /// Single-instance ping listener (T13's UDS socket): one ping per secondary
