@@ -13,6 +13,8 @@ thiserror = { workspace = true }
 security-framework = { workspace = true }
 uuid = { workspace = true }
 jiff = { workspace = true }
+arc-swap = { workspace = true }
+async-channel = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

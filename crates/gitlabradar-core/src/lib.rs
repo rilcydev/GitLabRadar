@@ -1,5 +1,7 @@
 pub mod gitlab;
 pub mod models;
+pub mod notifications;
+pub mod polling;
 pub mod store;
 
 #[derive(Debug, thiserror::Error)]

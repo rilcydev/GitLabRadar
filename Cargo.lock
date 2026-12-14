@@ -2140,6 +2140,8 @@ dependencies = [
 name = "gitlabradar-core"
 version = "0.2.9"
 dependencies = [
+ "arc-swap",
+ "async-channel",
  "futures",
  "jiff 1.1.1",
  "reqwest",
