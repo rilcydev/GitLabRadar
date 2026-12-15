@@ -4,6 +4,7 @@
 
 pub mod menubar;
 pub mod prefs;
+pub mod theme_exact;
 
 use gitlabradar_core::models::Theme as CoreTheme;
 use gpui_kit::component::{Theme, ThemeMode};

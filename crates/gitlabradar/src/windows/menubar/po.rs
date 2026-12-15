@@ -39,13 +39,14 @@ use gitlabradar_core::models::{DeploymentStatus, Release};
 use gitlabradar_core::store::ConfigStore;
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    div, px, white, AnyElement, App, Div, Entity, FontWeight, HighlightStyle, Hsla,
+    div, px, relative, white, AnyElement, App, Div, Entity, FontWeight, HighlightStyle, Hsla,
     InteractiveElement as _, InteractiveText, IntoElement, ParentElement as _, SharedString,
     Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
 };
 
 use super::fmt;
 use crate::state::RadarModel;
+use crate::windows::theme_exact as tx;
 
 // ---- markdown subset (format.ts simpleMarkdown) --------------------------
 
@@ -241,30 +242,28 @@ use gitlabradar_core::store::AccountsStore;
 /// Deployment badge colors — POView.module.css's own copy (identical values
 /// to ReleasesTab.module.css's, which the developer tab renders from its
 /// own private helper): success/running/failed/created tinted, `canceled`
-/// has NO rule and falls back to the unstyled base badge. No orange base
-/// token in gpui-kit: created's accent-orange maps to `yellow` (the
-/// T17/T18/T19 approximation).
-fn badge_colors(status: DeploymentStatus, theme: &Theme) -> Option<(Hsla, Hsla, Hsla)> {
+/// has NO rule and falls back to the unstyled base badge.
+fn badge_colors(status: DeploymentStatus) -> Option<(Hsla, Hsla, Hsla)> {
     match status {
         DeploymentStatus::Success => Some((
-            theme.colors.green.opacity(0.15),
-            theme.colors.green.opacity(0.3),
-            theme.colors.green,
+            tx::TOKEN_ACCENT_GREEN.opacity(0.15),
+            tx::TOKEN_ACCENT_GREEN.opacity(0.3),
+            tx::TOKEN_ACCENT_GREEN,
         )),
         DeploymentStatus::Running => Some((
-            theme.colors.blue.opacity(0.15),
-            theme.colors.blue.opacity(0.3),
-            theme.colors.blue,
+            tx::TOKEN_ACCENT_BLUE.opacity(0.15),
+            tx::TOKEN_ACCENT_BLUE.opacity(0.3),
+            tx::TOKEN_ACCENT_BLUE,
         )),
         DeploymentStatus::Failed => Some((
-            theme.colors.red.opacity(0.15),
-            theme.colors.red.opacity(0.3),
-            theme.colors.red,
+            tx::TOKEN_ACCENT_RED.opacity(0.15),
+            tx::TOKEN_ACCENT_RED.opacity(0.3),
+            tx::TOKEN_ACCENT_RED,
         )),
         DeploymentStatus::Created => Some((
-            theme.colors.yellow.opacity(0.15),
-            theme.colors.yellow.opacity(0.3),
-            theme.colors.yellow,
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.15),
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.3),
+            tx::TOKEN_ACCENT_ORANGE,
         )),
         DeploymentStatus::Canceled => None,
     }
@@ -325,8 +324,9 @@ fn group_by_project<'a>(releases: &[&'a Release]) -> Vec<(&'a str, i64, Vec<&'a 
 
 /// TSX loading state (`po-loading`, POView.module.css "LOADING STATE" —
 /// duplicated per-tab like ReleasesTab's own copy; the spinner's purple
-/// top border → a magenta tint here).
-fn loading_state(theme: &Theme) -> AnyElement {
+/// top border → accent-purple arc overlay here).
+fn loading_state(_theme: &Theme) -> AnyElement {
+    // CSS-only: 0.8s linear loading-spin animation.
     div()
         .id("po-loading")
         .test_support()
@@ -335,21 +335,34 @@ fn loading_state(theme: &Theme) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
         .py(px(48.0))
-        .px_6()
+        .px(px(24.0))
         .child(
             div()
+                .relative()
                 .size(px(40.0))
-                .rounded_full()
-                .border_3()
-                .border_color(theme.colors.border)
-                .bg(theme.colors.magenta.opacity(0.2)),
+                .mb(px(16.0))
+                .child(
+                    div()
+                        .size(px(40.0))
+                        .rounded_full()
+                        .border_3()
+                        .border_color(tx::TOKEN_GLASS_BORDER),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(10.0))
+                        .w(px(20.0))
+                        .h(px(3.0))
+                        .bg(tx::TOKEN_ACCENT_PURPLE),
+                ),
         )
         .child(
             div()
                 .text_size(px(14.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_SECONDARY)
                 .child("Loading releases..."),
         )
         .into_any_element()
@@ -359,7 +372,7 @@ fn loading_state(theme: &Theme) -> AnyElement {
 /// (config `watchedProjectIds` non-empty). The action button keeps its TSX
 /// `api.app.showPreferences()` role — the click opens (or focuses) the
 /// preferences window.
-fn empty_state(watched: bool, theme: &Theme) -> AnyElement {
+fn empty_state(watched: bool, _theme: &Theme) -> AnyElement {
     let (title, message, action) = if watched {
         (
             "No releases yet",
@@ -381,34 +394,40 @@ fn empty_state(watched: bool, theme: &Theme) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
         .py(px(48.0))
-        .px_6()
+        .px(px(24.0))
         .child(
             // SECTION_ICON: the download-tray arrow (index.html:3417,
             // shared with the section header's own icon) → glyph stand-in.
             div()
-                .size(px(40.0))
+                .size(px(80.0))
+                .mb(px(20.0))
                 .rounded_full()
-                .bg(theme.colors.muted)
+                .bg(tx::TOKEN_BG_CARD)
+                .border_1()
+                .border_color(tx::TOKEN_GLASS_BORDER)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(18.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_size(px(32.0))
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child("↓"),
         )
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.foreground)
+                .text_color(tx::TOKEN_TEXT_PRIMARY)
+                .mb(px(8.0))
                 .child(title),
         )
         .child(
             div()
-                .text_size(px(12.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_size(px(13.0))
+                .text_color(tx::TOKEN_TEXT_SECONDARY)
+                .mb(px(24.0))
+                .max_w(px(260.0))
+                .line_height(relative(1.5))
                 .child(message),
         )
         .child(
@@ -420,8 +439,8 @@ fn empty_state(watched: bool, theme: &Theme) -> AnyElement {
                 .px(px(20.0))
                 .py(px(10.0))
                 .mt(px(8.0))
-                .rounded(theme.radius)
-                .bg(theme.colors.magenta)
+                .rounded(px(tx::RADIUS_MD))
+                .bg(tx::gradient_purple())
                 .text_color(white())
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -445,7 +464,7 @@ fn filter_control(
     open: bool,
     paths: &[String],
     model: &Entity<RadarModel>,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     let label = filter.unwrap_or("All projects");
     let mut control = div().id("po-filter").flex().flex_col().mb(px(16.0)).child(
@@ -460,14 +479,14 @@ fn filter_control(
             .w_full()
             .px(px(14.0))
             .py(px(10.0))
-            .rounded(theme.radius)
-            .bg(theme.colors.background)
+            .rounded(px(tx::RADIUS_MD))
+            .bg(tx::TOKEN_BG_CARD)
             .border_1()
-            .border_color(theme.colors.border)
+            .border_color(tx::TOKEN_GLASS_BORDER)
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.colors.foreground)
-            .hover(|style| style.border_color(theme.colors.magenta.opacity(0.3)))
+            .text_color(tx::TOKEN_TEXT_PRIMARY)
+            .hover(|style| style.border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3)))
             .child(label.to_string())
             .child("▾")
             .on_click({
@@ -481,10 +500,10 @@ fn filter_control(
             .flex()
             .flex_col()
             .mt(px(4.0))
-            .rounded(theme.radius)
-            .bg(theme.colors.background)
+            .rounded(px(tx::RADIUS_MD))
+            .bg(tx::TOKEN_BG_ELEVATED)
             .border_1()
-            .border_color(theme.colors.border)
+            .border_color(tx::TOKEN_GLASS_BORDER)
             .overflow_hidden();
         let entity = model.clone();
         let push_option =
@@ -498,8 +517,8 @@ fn filter_control(
                         .px(px(14.0))
                         .py(px(8.0))
                         .text_size(px(12.0))
-                        .text_color(theme.colors.foreground)
-                        .hover(move |style| style.bg(theme.colors.secondary))
+                        .text_color(tx::TOKEN_TEXT_PRIMARY)
+                        .hover(move |style| style.bg(tx::TOKEN_BG_CARD_HOVER))
                         .child(label)
                         .on_click({
                             let entity = entity.clone();
@@ -531,7 +550,7 @@ fn filter_control(
 
 /// TSX `poProjectHeader` (index.html:3415-3421): green icon box + project
 /// path + right-aligned release count.
-fn project_header(path: &str, count: usize, theme: &Theme) -> AnyElement {
+fn project_header(path: &str, count: usize, _theme: &Theme) -> AnyElement {
     div()
         .id(SharedString::from(format!("po-project-header-{path}")))
         .test_support()
@@ -548,7 +567,7 @@ fn project_header(path: &str, count: usize, theme: &Theme) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme.colors.green)
+                .bg(tx::gradient_green())
                 .text_color(white())
                 .text_size(px(12.0))
                 .child("↓"),
@@ -557,7 +576,7 @@ fn project_header(path: &str, count: usize, theme: &Theme) -> AnyElement {
             div()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.foreground)
+                .text_color(tx::TOKEN_TEXT_PRIMARY)
                 .child(path.to_string()),
         )
         .child(
@@ -570,7 +589,7 @@ fn project_header(path: &str, count: usize, theme: &Theme) -> AnyElement {
                 ))
                 .ml_auto()
                 .text_size(px(10.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_MUTED)
                 .child(format!(
                     "{count} release{}",
                     if count > 1 { "s" } else { "" }
@@ -585,7 +604,7 @@ fn project_header(path: &str, count: usize, theme: &Theme) -> AnyElement {
 /// deployments render the single "Not deployed" badge with POReleaseRow's
 /// BARE-circle icon (no plus sign — ReleasesTab's variant is a different
 /// icon set, kept distinct).
-fn deployment_badges(release: &Release, theme: &Theme) -> AnyElement {
+fn deployment_badges(release: &Release, _theme: &Theme) -> AnyElement {
     let id = release.id;
     let mut grid = div()
         .id(SharedString::from(format!("po-env-grid-{id}")))
@@ -610,10 +629,10 @@ fn deployment_badges(release: &Release, theme: &Theme) -> AnyElement {
                 .rounded(px(8.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
-                .bg(theme.colors.background)
+                .bg(tx::TOKEN_BG_CARD)
                 .border_1()
-                .border_color(theme.colors.border)
-                .text_color(theme.colors.muted_foreground)
+                .border_color(tx::TOKEN_GLASS_BORDER)
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child("○")
                 .child("Not deployed"),
         );
@@ -634,10 +653,10 @@ fn deployment_badges(release: &Release, theme: &Theme) -> AnyElement {
             .font_weight(FontWeight::MEDIUM)
             .child(icon_glyph(dep.status))
             .child(dep.environment.clone());
-        let badge = match badge_colors(dep.status, theme) {
+        let badge = match badge_colors(dep.status) {
             Some((bg, border, fg)) => badge.bg(bg).border_1().border_color(border).text_color(fg),
             // Canceled: the unstyled base badge — no colors at all.
-            None => badge.text_color(theme.colors.foreground),
+            None => badge.text_color(tx::TOKEN_TEXT_PRIMARY),
         };
         // The optional per-badge time (index.html:3568): full datetime,
         // 9px, 75% opacity.
@@ -647,7 +666,6 @@ fn deployment_badges(release: &Release, theme: &Theme) -> AnyElement {
                     .text_size(px(9.0))
                     .opacity(0.75)
                     .ml(px(2.0))
-                    .text_color(theme.colors.muted_foreground)
                     .child(fmt::full_datetime(at)),
             ),
             None => badge,
@@ -709,7 +727,7 @@ fn markdown_line_element(
             MdSeg::Bold(text) => run.push(text, || HighlightStyle {
                 // `.poReleaseDescription strong` — text-primary.
                 font_weight: Some(FontWeight::BOLD),
-                color: Some(theme.colors.foreground),
+                color: Some(tx::TOKEN_TEXT_PRIMARY),
                 ..HighlightStyle::default()
             }),
             MdSeg::Italic(text) => run.push(text, || HighlightStyle {
@@ -722,10 +740,12 @@ fn markdown_line_element(
                 run.highlights.push((
                     start..run.text.len(),
                     HighlightStyle {
-                        // format.ts's code chip: monospace on bg-base — the
-                        // T17 code-chip approximation (muted bg, muted text).
-                        background_color: Some(theme.colors.muted),
-                        color: Some(theme.colors.muted_foreground),
+                        // `.poReleaseDescription code`: mono, 11px (inherited
+                        // run size — HighlightStyle has no per-run font size),
+                        // `--bg-base-menubar` background; padding 1px 4px is
+                        // a CSS-only gap.
+                        background_color: Some(tx::TOKEN_BG_BASE),
+                        color: Some(tx::TOKEN_TEXT_SECONDARY),
                         ..HighlightStyle::default()
                     },
                 ));
@@ -738,9 +758,8 @@ fn markdown_line_element(
                 run.highlights.push((
                     start..run.text.len(),
                     HighlightStyle {
-                        // `var(--accent-purple)` → magenta (the T17
-                        // approximation), no underline.
-                        color: Some(theme.colors.magenta),
+                        // `var(--accent-purple)`.
+                        color: Some(tx::TOKEN_ACCENT_PURPLE),
                         ..HighlightStyle::default()
                     },
                 ));
@@ -779,7 +798,7 @@ fn markdown_line_element(
         let sized = div()
             .text_size(px(line.header_size))
             .font_weight(FontWeight::BOLD)
-            .text_color(theme.colors.foreground)
+            .text_color(tx::TOKEN_TEXT_PRIMARY)
             .child(element);
         element = sized.into_any_element();
     }
@@ -814,7 +833,8 @@ fn description_block(
         .flex_col()
         .mt(px(8.0))
         .text_size(px(12.0))
-        .text_color(theme.colors.muted_foreground);
+        .line_height(relative(1.5))
+        .text_color(tx::TOKEN_TEXT_SECONDARY);
     for (ix, line) in visible.iter().enumerate() {
         block = block.child(markdown_line_element(line, id, ix, theme));
     }
@@ -830,8 +850,8 @@ fn description_block(
             .mt(px(4.0))
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.colors.magenta)
-            .hover(|style| style.text_color(theme.colors.blue))
+            .text_color(tx::TOKEN_ACCENT_PURPLE)
+            .hover(|style| style.text_color(tx::TOKEN_ACCENT_BLUE))
             .child(if expanded { "Show less" } else { "Show more" })
             .on_click({
                 let model = model.clone();
@@ -871,16 +891,17 @@ fn release_row(
         .relative()
         .overflow_hidden()
         .cursor_pointer()
-        .p_4()
+        .px(px(16.0))
+        .py(px(14.0))
         .mb(px(8.0))
-        .rounded(theme.radius_lg)
-        .bg(theme.colors.background)
+        .rounded(px(tx::RADIUS_LG))
+        .bg(tx::TOKEN_BG_CARD)
         .border_1()
-        .border_color(theme.colors.border)
+        .border_color(tx::TOKEN_GLASS_BORDER)
         .hover(|style| {
             style
-                .bg(theme.colors.secondary)
-                .border_color(theme.colors.green.opacity(0.2))
+                .bg(tx::TOKEN_BG_CARD_HOVER)
+                .border_color(tx::TOKEN_ACCENT_GREEN.opacity(0.2))
         })
         .on_click({
             let url = release.web_url.clone();
@@ -891,7 +912,7 @@ fn release_row(
             }
         })
         // The hover-only left accent bar (`.poReleaseItem::before`,
-        // gradient-green → solid green, the T17 approximation).
+        // `var(--gradient-green)`).
         .child(
             div()
                 .absolute()
@@ -899,7 +920,7 @@ fn release_row(
                 .left_0()
                 .w(px(3.0))
                 .h_full()
-                .bg(theme.colors.green)
+                .bg(tx::gradient_green())
                 .opacity(0.0)
                 .group_hover("po-release", |style| style.opacity(1.0)),
         );
@@ -914,10 +935,10 @@ fn release_row(
             .px(px(8.0))
             .py(px(3.0))
             .rounded(px(6.0))
-            .bg(theme.colors.magenta.opacity(0.15))
+            .bg(tx::TOKEN_ACCENT_PURPLE.opacity(0.15))
             .border_1()
-            .border_color(theme.colors.magenta.opacity(0.3))
-            .text_color(theme.colors.magenta)
+            .border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3))
+            .text_color(tx::TOKEN_ACCENT_PURPLE)
             .child(release.tag_name.clone()),
     );
     header = header.child(
@@ -930,7 +951,7 @@ fn release_row(
             .truncate()
             .text_size(px(13.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.colors.foreground)
+            .text_color(tx::TOKEN_TEXT_PRIMARY)
             .child(title),
     );
     if let Some(at) = released_at(release).map(fmt::full_datetime) {
@@ -941,7 +962,7 @@ fn release_row(
                 .aria_label(at.clone())
                 .flex_shrink_0()
                 .text_size(px(11.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child(at),
         );
     }
@@ -962,7 +983,7 @@ fn load_more_button(
     loading: bool,
     model: &Entity<RadarModel>,
     accounts: &Arc<AccountsStore>,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     let label = if loading {
         "Loading..."
@@ -977,13 +998,14 @@ fn load_more_button(
         .px(px(16.0))
         .py(px(10.0))
         .mb(px(20.0))
-        .rounded(theme.radius)
-        .bg(theme.colors.background)
+        .rounded(px(tx::RADIUS_MD))
+        .bg(tx::TOKEN_BG_CARD)
         .border_1()
-        .border_color(theme.colors.border)
+        .border_dashed()
+        .border_color(tx::TOKEN_GLASS_BORDER)
         .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.colors.muted_foreground)
+        .text_color(tx::TOKEN_TEXT_SECONDARY)
         .child(label);
     if loading {
         // TS `.poLoadMore:disabled` — half opacity, unclickable.
@@ -993,9 +1015,9 @@ fn load_more_button(
             .cursor_pointer()
             .hover(|style| {
                 style
-                    .bg(theme.colors.secondary)
-                    .border_color(theme.colors.magenta)
-                    .text_color(theme.colors.magenta)
+                    .bg(tx::TOKEN_BG_CARD_HOVER)
+                    .border_color(tx::TOKEN_ACCENT_PURPLE)
+                    .text_color(tx::TOKEN_ACCENT_PURPLE)
             })
             .on_click({
                 let model = model.clone();

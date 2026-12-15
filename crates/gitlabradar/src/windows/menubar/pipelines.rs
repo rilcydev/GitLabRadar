@@ -36,14 +36,16 @@ use gitlabradar_core::models::{JobStatus, Pipeline, PipelineJob, PipelineStatus}
 use gitlabradar_core::store::ConfigStore;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::{Sizable as _, Size as ComponentSize, Theme};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, white, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _,
+    div, px, relative, white, AnyElement, App, Background, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
 };
 
 use super::fmt;
 use super::tabs;
+use crate::windows::theme_exact as tx;
 
 // index.html:2940-2946 / PipelineRow.tsx `STATUS_TEXT`: the known statuses'
 // display names; every other status falls back to its raw wire string.
@@ -84,44 +86,42 @@ fn source_text(source: &str) -> &str {
 /// `.itemTag<Status>`: running/failed/success/pending have tinted rules;
 /// canceled and every other status deliberately fall back to the unstyled
 /// base `.itemTag` (no `.item-tag.canceled` rule exists in the source) —
-/// `None` here means "no chip colors". No orange base token in gpui-kit:
-/// pending's accent-orange maps to `yellow` (the T17 approximation).
-fn status_chip_colors(status: PipelineStatus, theme: &Theme) -> Option<(Hsla, Hsla, Hsla)> {
+/// `None` here means "no chip colors".
+fn status_chip_colors(status: PipelineStatus) -> Option<(Hsla, Hsla, Hsla)> {
     match status {
         PipelineStatus::Running => Some((
-            theme.colors.blue.opacity(0.15),
-            theme.colors.blue.opacity(0.3),
-            theme.colors.blue,
+            tx::TOKEN_ACCENT_BLUE.opacity(0.15),
+            tx::TOKEN_ACCENT_BLUE.opacity(0.3),
+            tx::TOKEN_ACCENT_BLUE,
         )),
         PipelineStatus::Failed => Some((
-            theme.colors.red.opacity(0.15),
-            theme.colors.red.opacity(0.3),
-            theme.colors.red,
+            tx::TOKEN_ACCENT_RED.opacity(0.15),
+            tx::TOKEN_ACCENT_RED.opacity(0.3),
+            tx::TOKEN_ACCENT_RED,
         )),
         PipelineStatus::Success => Some((
-            theme.colors.green.opacity(0.15),
-            theme.colors.green.opacity(0.3),
-            theme.colors.green,
+            tx::TOKEN_ACCENT_GREEN.opacity(0.15),
+            tx::TOKEN_ACCENT_GREEN.opacity(0.3),
+            tx::TOKEN_ACCENT_GREEN,
         )),
         PipelineStatus::Pending => Some((
-            theme.colors.yellow.opacity(0.15),
-            theme.colors.yellow.opacity(0.3),
-            theme.colors.yellow,
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.15),
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.3),
+            tx::TOKEN_ACCENT_ORANGE,
         )),
         _ => None,
     }
 }
 
-/// Row icon fill per `.item-icon.pipeline<Status>`: only running/failed/
-/// success override the blue base — anything else stays blue. The CSS
-/// gradients become solid fills (the T17 approximation); the pulse
-/// animation has no gpui counterpart.
-fn icon_color(status: PipelineStatus, theme: &Theme) -> Hsla {
+/// Row icon background per `.item-icon.pipeline<Status>`: only running/
+/// failed/success override the blue base — anything else stays blue. The
+/// pulse animation (running) and glow shadows are CSS-only.
+fn icon_background(status: PipelineStatus) -> Background {
     match status {
-        PipelineStatus::Failed => theme.colors.red,
-        PipelineStatus::Success => theme.colors.green,
+        PipelineStatus::Failed => tx::gradient_red(),
+        PipelineStatus::Success => tx::gradient_green(),
         // Running and the default (pending/canceled/...) share the blue base.
-        _ => theme.colors.blue,
+        _ => tx::gradient_blue(),
     }
 }
 
@@ -137,40 +137,45 @@ fn icon_glyph(status: PipelineStatus) -> &'static str {
     }
 }
 
-/// Job chip (border, text, dot) per `.jobChip<Status>`; `None` border/text
-/// keeps the base chip's glass border + secondary text. Dot colors from the
-/// `.jobStatusDot` rules (glow shadows and the pulse animation are not
-/// ported — no shadows/animations in gpui).
-fn job_chip_colors(status: JobStatus, theme: &Theme) -> (Option<Hsla>, Option<Hsla>, Hsla) {
+/// Job chip (border, text, dot, hover-bg) per `.jobChip<Status>`; `None`
+/// border/text keeps the base chip's glass border + secondary text. Dot
+/// colors from the `.jobStatusDot` rules (glow shadows and pulse animations
+/// are CSS-only).
+fn job_chip_colors(status: JobStatus) -> (Option<Hsla>, Option<Hsla>, Hsla, Option<Hsla>) {
     match status {
         JobStatus::Running => (
-            Some(theme.colors.blue.opacity(0.4)),
-            Some(theme.colors.blue),
-            theme.colors.blue,
+            Some(tx::TOKEN_ACCENT_BLUE.opacity(0.4)),
+            Some(tx::TOKEN_ACCENT_BLUE),
+            tx::TOKEN_ACCENT_BLUE,
+            Some(tx::TOKEN_ACCENT_BLUE.opacity(0.1)),
         ),
         JobStatus::Success => (
-            Some(theme.colors.green.opacity(0.3)),
+            Some(tx::TOKEN_ACCENT_GREEN.opacity(0.3)),
             None,
-            theme.colors.green,
+            tx::TOKEN_ACCENT_GREEN,
+            Some(tx::TOKEN_ACCENT_GREEN.opacity(0.1)),
         ),
         JobStatus::Failed => (
-            Some(theme.colors.red.opacity(0.4)),
-            Some(theme.colors.red),
-            theme.colors.red,
+            Some(tx::TOKEN_ACCENT_RED.opacity(0.4)),
+            Some(tx::TOKEN_ACCENT_RED),
+            tx::TOKEN_ACCENT_RED,
+            Some(tx::TOKEN_ACCENT_RED.opacity(0.1)),
         ),
         JobStatus::Pending => (
-            Some(theme.colors.yellow.opacity(0.3)),
+            Some(tx::TOKEN_ACCENT_ORANGE.opacity(0.3)),
             None,
-            theme.colors.yellow,
+            tx::TOKEN_ACCENT_ORANGE,
+            None,
         ),
         JobStatus::Manual => (
-            Some(theme.colors.yellow.opacity(0.4)),
-            Some(theme.colors.yellow),
-            theme.colors.yellow,
+            Some(tx::TOKEN_ACCENT_ORANGE.opacity(0.4)),
+            Some(tx::TOKEN_ACCENT_ORANGE),
+            tx::TOKEN_ACCENT_ORANGE,
+            Some(tx::TOKEN_ACCENT_ORANGE.opacity(0.1)),
         ),
         // skipped/canceled/created share the muted dot and keep the base chip.
         JobStatus::Skipped | JobStatus::Canceled | JobStatus::Created => {
-            (None, None, theme.colors.muted_foreground)
+            (None, None, tx::TOKEN_TEXT_MUTED, None)
         }
     }
 }
@@ -212,7 +217,8 @@ fn created_at(pipeline: &Pipeline) -> Option<jiff::Timestamp> {
 /// TSX loading state (`pipelines-loading`): centered "Loading pipelines…"
 /// with the spinner ring standing in for the CSS-animated one (mrs.rs
 /// shape).
-fn loading_state(theme: &Theme) -> AnyElement {
+fn loading_state(_theme: &Theme) -> AnyElement {
+    // CSS-only: 0.8s linear loading-spin animation.
     div()
         .id("pipelines-loading")
         .test_support()
@@ -221,21 +227,34 @@ fn loading_state(theme: &Theme) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
         .py(px(48.0))
-        .px_6()
+        .px(px(24.0))
         .child(
             div()
+                .relative()
                 .size(px(40.0))
-                .rounded_full()
-                .border_3()
-                .border_color(theme.colors.border)
-                .bg(theme.colors.magenta.opacity(0.2)),
+                .mb(px(16.0))
+                .child(
+                    div()
+                        .size(px(40.0))
+                        .rounded_full()
+                        .border_3()
+                        .border_color(tx::TOKEN_GLASS_BORDER),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(10.0))
+                        .w(px(20.0))
+                        .h(px(3.0))
+                        .bg(tx::TOKEN_ACCENT_PURPLE),
+                ),
         )
         .child(
             div()
                 .text_size(px(14.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_SECONDARY)
                 .child("Loading pipelines..."),
         )
         .into_any_element()
@@ -246,7 +265,7 @@ fn loading_state(theme: &Theme) -> AnyElement {
 /// The shell gates no-accounts out before any tab body renders, so the TSX
 /// empty state's "Configure GitLab" action is unreachable here and not
 /// ported (same as mrs.rs).
-fn empty_state(theme: &Theme) -> AnyElement {
+fn empty_state(_theme: &Theme) -> AnyElement {
     div()
         .id("pipelines-empty")
         .test_support()
@@ -255,32 +274,38 @@ fn empty_state(theme: &Theme) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
         .py(px(48.0))
-        .px_6()
+        .px(px(24.0))
         .child(
             div()
-                .size(px(40.0))
+                .size(px(80.0))
+                .mb(px(20.0))
                 .rounded_full()
-                .bg(theme.colors.muted)
+                .bg(tx::TOKEN_BG_CARD)
+                .border_1()
+                .border_color(tx::TOKEN_GLASS_BORDER)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(18.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_size(px(32.0))
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child("✓"),
         )
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.foreground)
+                .text_color(tx::TOKEN_TEXT_PRIMARY)
+                .mb(px(8.0))
                 .child("No Pipelines"),
         )
         .child(
             div()
-                .text_size(px(12.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_size(px(13.0))
+                .text_color(tx::TOKEN_TEXT_SECONDARY)
+                .mb(px(24.0))
+                .max_w(px(260.0))
+                .line_height(relative(1.5))
                 .child("Active pipelines from your projects will appear here automatically"),
         )
         .into_any_element()
@@ -317,7 +342,6 @@ pub fn render_tab(model: &Entity<RadarModel>, config: Arc<ConfigStore>, cx: &App
         .test_support()
         .flex()
         .flex_col()
-        .gap_2()
         .w_full();
 
     if dismissed_count > 0 {
@@ -337,7 +361,7 @@ fn dismissed_notice(
     count: usize,
     config: &Arc<ConfigStore>,
     model: &Entity<RadarModel>,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     div()
         .id("dismissed-pipelines-notice")
@@ -350,14 +374,15 @@ fn dismissed_notice(
         .items_center()
         .justify_center()
         .gap_2()
-        .px_4()
-        .py(px(10.))
-        .rounded(theme.radius)
-        .bg(theme.colors.background)
+        .px(px(16.0))
+        .py(px(10.0))
+        .mb(px(12.0))
+        .rounded(px(tx::RADIUS_MD))
+        .bg(tx::TOKEN_BG_CARD)
         .border_1()
-        .border_color(theme.colors.border)
-        .text_size(px(12.))
-        .text_color(theme.colors.muted_foreground)
+        .border_color(tx::TOKEN_GLASS_BORDER)
+        .text_size(px(12.0))
+        .text_color(tx::TOKEN_TEXT_SECONDARY)
         .child(format!(
             "{count} pipeline{} hidden",
             if count > 1 { "s" } else { "" }
@@ -368,17 +393,17 @@ fn dismissed_notice(
                 .test_support()
                 .aria_label("Show all")
                 .cursor_pointer()
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(px(6.))
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
                 .border_1()
-                .border_color(theme.colors.border)
-                .text_size(px(11.))
-                .text_color(theme.colors.foreground)
+                .border_color(tx::TOKEN_GLASS_BORDER)
+                .text_size(px(11.0))
+                .text_color(tx::TOKEN_TEXT_PRIMARY)
                 .hover(move |style| {
                     style
-                        .bg(theme.colors.secondary)
-                        .border_color(theme.colors.magenta)
+                        .bg(tx::TOKEN_BG_CARD_HOVER)
+                        .border_color(tx::TOKEN_ACCENT_PURPLE)
                 })
                 .child("Show all")
                 .on_click({
@@ -433,24 +458,26 @@ fn row(
         div()
             .flex()
             .items_start()
-            .gap_2p5()
+            .gap(px(14.0))
             .child(icon_box(pipeline, theme))
             .child(content),
     )
     .into_any_element()
 }
 
-/// TSX `.item-icon.pipeline` (40px rounded box, white glyph): gradients →
-/// solid fills, per the T17 approximation.
-fn icon_box(pipeline: &Pipeline, theme: &Theme) -> AnyElement {
+/// TSX `.item-icon.pipeline` (40px rounded box, white glyph): gradient
+/// backgrounds from `tokens.css`.
+fn icon_box(pipeline: &Pipeline, _theme: &Theme) -> AnyElement {
+    // `.item-icon` 40px, `--radius-md` 12px, gradient background, white
+    // svg (glyph stand-in). CSS-only: glow box-shadow and running pulse.
     div()
         .size(px(40.0))
-        .rounded(px(8.0))
+        .rounded(px(tx::RADIUS_MD))
         .flex()
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .bg(icon_color(pipeline.status, theme))
+        .bg(icon_background(pipeline.status))
         .text_color(white())
         .text_size(px(14.0))
         .child(icon_glyph(pipeline.status))
@@ -487,7 +514,7 @@ fn row_header(
                     .aria_label(title.clone())
                     .text_size(px(13.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.colors.foreground)
+                    .text_color(tx::TOKEN_TEXT_PRIMARY)
                     .truncate()
                     .mb(px(4.0))
                     .child(title),
@@ -504,8 +531,9 @@ fn row_header(
                 .test_support()
                 .aria_label(age.clone())
                 .flex_shrink_0()
+                .mt(px(2.0))
                 .text_size(px(11.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child(age),
         );
     }
@@ -527,15 +555,15 @@ fn branch_tag(pipeline: &Pipeline, theme: &Theme) -> AnyElement {
         .items_center()
         .gap(px(4.0))
         .min_w_0()
-        .px(px(6.0))
-        .py(px(2.0))
+        .px(px(10.0))
+        .py(px(4.0))
         .rounded(px(6.0))
-        .bg(theme.colors.magenta.opacity(0.15))
+        .bg(tx::TOKEN_ACCENT_PURPLE.opacity(0.15))
         .border_1()
-        .border_color(theme.colors.magenta.opacity(0.3))
+        .border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3))
         .font_family(theme.mono_font_family.clone())
-        .text_size(px(10.0))
-        .text_color(theme.colors.magenta)
+        .text_size(px(11.0))
+        .text_color(tx::TOKEN_ACCENT_PURPLE)
         .child("⎇")
         .child(div().truncate().child(pipeline.r#ref.clone()))
         .into_any_element()
@@ -547,7 +575,7 @@ fn dismiss_button(
     pipeline: &Pipeline,
     config: &Arc<ConfigStore>,
     model: &Entity<RadarModel>,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     let id = pipeline.id;
     div()
@@ -555,18 +583,19 @@ fn dismiss_button(
         .test_support()
         .aria_label("Hide this pipeline")
         .size(px(24.0))
+        .ml(px(8.0))
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(6.0))
         .cursor_pointer()
         .text_size(px(11.0))
-        .text_color(theme.colors.muted_foreground)
+        .text_color(tx::TOKEN_TEXT_TERTIARY)
         .opacity(0.5)
         .hover(move |style| {
             style
-                .bg(theme.colors.red.opacity(0.15))
-                .text_color(theme.colors.red)
+                .bg(tx::TOKEN_ACCENT_RED.opacity(0.15))
+                .text_color(tx::TOKEN_ACCENT_RED)
                 .opacity(1.0)
         })
         // Glyph stands in for the TSX × SVG; icons/assets are wired in
@@ -588,7 +617,7 @@ fn dismiss_button(
 /// TSX `.item-meta` (margin-bottom overridden to 8px inline): the status
 /// chip (per-status colors, base-unstyled otherwise) and the inline-styled
 /// source chip (bg-base-menubar / text-tertiary / glass-border).
-fn meta_row(pipeline: &Pipeline, theme: &Theme) -> AnyElement {
+fn meta_row(pipeline: &Pipeline, _theme: &Theme) -> AnyElement {
     let id = pipeline.id;
     let text = status_text(pipeline.status);
     let source = source_text(&pipeline.source);
@@ -604,10 +633,10 @@ fn meta_row(pipeline: &Pipeline, theme: &Theme) -> AnyElement {
         .font_weight(FontWeight::MEDIUM)
         // The CSS uppercases; the ported strings are already display-cased
         // (T17 keeps literal text, aria labels stable).
-        .child(text);
-    meta = meta.child(match status_chip_colors(pipeline.status, theme) {
+        .child(text.to_uppercase());
+    meta = meta.child(match status_chip_colors(pipeline.status) {
         Some((bg, border, fg)) => chip.bg(bg).border_1().border_color(border).text_color(fg),
-        None => chip.text_color(theme.colors.foreground),
+        None => chip.text_color(tx::TOKEN_TEXT_PRIMARY),
     });
     meta.child(
         div()
@@ -619,11 +648,11 @@ fn meta_row(pipeline: &Pipeline, theme: &Theme) -> AnyElement {
             .rounded_full()
             .text_size(px(10.0))
             .font_weight(FontWeight::MEDIUM)
-            .bg(theme.colors.background)
+            .bg(tx::TOKEN_BG_BASE)
             .border_1()
-            .border_color(theme.colors.border)
-            .text_color(theme.colors.muted_foreground)
-            .child(source.to_string()),
+            .border_color(tx::TOKEN_GLASS_BORDER)
+            .text_color(tx::TOKEN_TEXT_TERTIARY)
+            .child(source.to_uppercase()),
     )
     .into_any_element()
 }
@@ -632,7 +661,7 @@ fn meta_row(pipeline: &Pipeline, theme: &Theme) -> AnyElement {
 /// triggering user; the 18px avatar only when `avatar_url` is non-empty —
 /// NO placeholder fallback either way (the source renders nothing at all
 /// without one, so `Avatar`'s initials would be an invention).
-fn trigger_row(pipeline: &Pipeline, theme: &Theme) -> Option<AnyElement> {
+fn trigger_row(pipeline: &Pipeline, _theme: &Theme) -> Option<AnyElement> {
     let user = pipeline.user.as_ref()?;
     let id = pipeline.id;
     let name = if user.name.is_empty() {
@@ -656,7 +685,7 @@ fn trigger_row(pipeline: &Pipeline, theme: &Theme) -> Option<AnyElement> {
             .aria_label(name.clone())
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.colors.muted_foreground)
+            .text_color(tx::TOKEN_TEXT_SECONDARY)
             .child(name.clone()),
     );
     Some(
@@ -670,11 +699,11 @@ fn trigger_row(pipeline: &Pipeline, theme: &Theme) -> Option<AnyElement> {
             .mt(px(8.0))
             .pt(px(8.0))
             .border_t_1()
-            .border_color(theme.colors.border)
+            .border_color(tx::TOKEN_GLASS_BORDER)
             .child(
                 div()
                     .text_size(px(10.0))
-                    .text_color(theme.colors.muted_foreground)
+                    .text_color(tx::TOKEN_TEXT_TERTIARY)
                     .child("Triggered by"),
             )
             .child(user_row)
@@ -701,7 +730,7 @@ fn jobs_block(pipeline: &Pipeline, theme: &Theme) -> Option<AnyElement> {
         .mt(px(12.0))
         .pt(px(12.0))
         .border_t_1()
-        .border_color(theme.colors.border);
+        .border_color(tx::TOKEN_GLASS_BORDER);
     for (index, (stage, stage_jobs)) in group_jobs_by_stage(jobs).into_iter().enumerate() {
         let mut chips = div().flex().flex_wrap().gap(px(5.0)).flex_1().min_w_0();
         for job in stage_jobs {
@@ -717,10 +746,10 @@ fn jobs_block(pipeline: &Pipeline, theme: &Theme) -> Option<AnyElement> {
                 .gap_2()
                 .px(px(10.0))
                 .py(px(6.0))
-                .rounded(px(6.0))
-                .bg(theme.colors.background)
+                .rounded(px(tx::RADIUS_SM))
+                .bg(tx::TOKEN_BG_BASE)
                 .border_1()
-                .border_color(theme.colors.border)
+                .border_color(tx::TOKEN_GLASS_BORDER)
                 .child(
                     // `.stageHeader`: fixed 70px icon + label column.
                     div()
@@ -733,12 +762,12 @@ fn jobs_block(pipeline: &Pipeline, theme: &Theme) -> Option<AnyElement> {
                             div()
                                 .size(px(16.0))
                                 .rounded(px(4.0))
-                                .bg(theme.colors.background)
+                                .bg(tx::TOKEN_BG_CARD)
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .text_size(px(8.0))
-                                .text_color(theme.colors.muted_foreground)
+                                .text_color(tx::TOKEN_TEXT_TERTIARY)
                                 // Glyph stands in for the TSX circle SVG.
                                 .child("◯"),
                         )
@@ -746,7 +775,7 @@ fn jobs_block(pipeline: &Pipeline, theme: &Theme) -> Option<AnyElement> {
                             div()
                                 .text_size(px(10.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.colors.muted_foreground)
+                                .text_color(tx::TOKEN_TEXT_SECONDARY)
                                 .truncate()
                                 .child(capitalize(stage)),
                         ),
@@ -761,8 +790,8 @@ fn jobs_block(pipeline: &Pipeline, theme: &Theme) -> Option<AnyElement> {
 /// a chip opens ITS `webUrl`, not the pipeline's (guarded on non-empty —
 /// `PipelineJob.webUrl`'s non-optionality is a compile-time claim, not a
 /// runtime guarantee, exactly as the TSX comments).
-fn job_chip(job: &PipelineJob, theme: &Theme) -> AnyElement {
-    let (border, text, dot) = job_chip_colors(job.status, theme);
+fn job_chip(job: &PipelineJob, _theme: &Theme) -> AnyElement {
+    let (border, text, dot, hover_bg) = job_chip_colors(job.status);
     div()
         .id(SharedString::from(format!("pipeline-job-{}", job.id)))
         .test_support()
@@ -774,13 +803,15 @@ fn job_chip(job: &PipelineJob, theme: &Theme) -> AnyElement {
         .py(px(3.0))
         .rounded(px(12.0))
         .max_w(px(110.0))
-        .bg(theme.colors.background)
+        .bg(tx::TOKEN_BG_CARD)
         .border_1()
-        .border_color(border.unwrap_or(theme.colors.border))
-        .text_color(text.unwrap_or(theme.colors.muted_foreground))
+        .border_color(border.unwrap_or(tx::TOKEN_GLASS_BORDER))
+        .text_color(text.unwrap_or(tx::TOKEN_TEXT_SECONDARY))
         .text_size(px(10.0))
+        .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .overflow_hidden()
+        .when_some(hover_bg, |el, bg| el.hover(move |style| style.bg(bg)))
         .on_click({
             let url = job.web_url.clone();
             move |_, _, cx| {
@@ -794,7 +825,7 @@ fn job_chip(job: &PipelineJob, theme: &Theme) -> AnyElement {
         .children((job.status == JobStatus::Manual).then(|| {
             div()
                 .text_size(px(8.0))
-                .text_color(theme.colors.yellow)
+                .text_color(tx::TOKEN_ACCENT_ORANGE)
                 .child("▶")
         }))
         .child(div().text_size(px(10.0)).truncate().child(job.name.clone()))

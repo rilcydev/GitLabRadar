@@ -46,6 +46,7 @@ mod tabs;
 mod untag;
 
 use crate::state::RadarModel;
+use crate::windows::theme_exact as tx;
 use tabs::TabKind;
 
 // Reactions bound on the popup's root element: Esc hides the popup (the
@@ -386,20 +387,27 @@ impl MenubarView {
     }
 
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx);
+        let _theme = Theme::global(cx);
+        // `MenubarApp.module.css .header`: 16px 20px padding,
+        // `--bg-elevated-menubar`, 1px `--glass-border` bottom; title 15px
+        // semibold `--text-primary` (gradient text clip is CSS-only);
+        // refresh button 36px square, card bg, glass border, `--radius-md`,
+        // `--text-secondary`, purple hover border. The header's CSS
+        // `backdrop-filter` blur/saturate is CSS-only.
         div()
             .id("menubar-header")
             .flex()
             .items_center()
             .justify_between()
-            .px_3()
-            .py_2()
+            .px(px(20.0))
+            .py(px(16.0))
+            .bg(tx::TOKEN_BG_ELEVATED)
             .border_b_1()
-            .border_color(theme.colors.border)
+            .border_color(tx::TOKEN_GLASS_BORDER)
             .child(
                 div()
-                    .text_size(px(13.0))
-                    .text_color(theme.colors.foreground)
+                    .text_size(px(15.0))
+                    .text_color(tx::TOKEN_TEXT_PRIMARY)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("GitLabRadar"),
             )
@@ -409,18 +417,25 @@ impl MenubarView {
                     .test_support()
                     .aria_label("Refresh")
                     .cursor_pointer()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded(theme.radius)
+                    .size(px(36.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(tx::RADIUS_MD))
+                    .bg(tx::TOKEN_BG_CARD)
+                    .border_1()
+                    .border_color(tx::TOKEN_GLASS_BORDER)
                     .text_size(px(14.0))
-                    .text_color(theme.colors.muted_foreground)
+                    .text_color(tx::TOKEN_TEXT_SECONDARY)
                     .hover(move |style| {
                         style
-                            .bg(theme.colors.secondary)
-                            .text_color(theme.colors.foreground)
+                            .bg(tx::TOKEN_BG_CARD_HOVER)
+                            .text_color(tx::TOKEN_TEXT_PRIMARY)
+                            .border_color(tx::TOKEN_ACCENT_PURPLE)
                     })
                     // Glyph stands in for the TSX SVG arrow; icons/assets are
-                    // wired in Task 23.
+                    // wired in Task 23. The spin animation on refresh is
+                    // CSS-only.
                     .child("↻")
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
@@ -440,7 +455,7 @@ impl MenubarView {
     /// Red banner carrying the poll error; naturally dismissed by the next
     /// successful poll republishing an error-free snapshot.
     fn render_error_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let theme = Theme::global(cx);
+        let _theme = Theme::global(cx);
         let error = self.model.read(cx).snapshot().error.clone()?;
         Some(
             div()
@@ -448,12 +463,12 @@ impl MenubarView {
                 .test_support()
                 .role(Role::Status)
                 .aria_label(error.clone())
-                .mx_3()
-                .mt_2()
-                .px_2()
-                .py_1p5()
-                .rounded(theme.radius)
-                .bg(theme.colors.red)
+                .mx(px(20.0))
+                .mt(px(8.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(tx::RADIUS_MD))
+                .bg(tx::TOKEN_ACCENT_RED)
                 .text_color(white())
                 .text_size(px(11.0))
                 .child(error)
@@ -462,14 +477,20 @@ impl MenubarView {
     }
 
     fn render_body(&self, _counts: [usize; 4], cx: &Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx);
-        let body = div().id("menubar-body").flex_1().overflow_y_scroll().p_3();
+        let _theme = Theme::global(cx);
+        // `MenubarApp.module.css .content`: 16px 20px padding, scroll-y.
+        let body = div()
+            .id("menubar-body")
+            .flex_1()
+            .overflow_y_scroll()
+            .px(px(20.0))
+            .py(px(16.0));
         if !self.accounts.has_accounts() {
             return body
                 .child(
                     div()
                         .text_size(px(12.0))
-                        .text_color(theme.colors.muted_foreground)
+                        .text_color(tx::TOKEN_TEXT_SECONDARY)
                         .child("No accounts configured yet."),
                 )
                 .into_any_element();
@@ -509,29 +530,32 @@ impl MenubarView {
     /// Footer status row: connection dot plus the "Updated at HH:MM" label
     /// (TSX footer; `fmt::updated_time` ports the TSX `formatUpdatedAt`).
     fn render_footer(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx);
+        let _theme = Theme::global(cx);
         let snapshot = self.model.read(cx).snapshot();
         let updated = fmt::updated_time(snapshot.last_updated);
+        // `.statusDotConnected` accent-green / `.statusDotError` accent-red /
+        // `.statusDotOffline` `--text-muted`; `.statusText` 11px tertiary.
         let dot_color = if snapshot.error.is_some() {
-            theme.colors.red
+            tx::TOKEN_ACCENT_RED
         } else if snapshot.status == TrayStatus::Gray {
-            theme.colors.muted_foreground
+            tx::TOKEN_TEXT_MUTED
         } else {
-            theme.colors.green
+            tx::TOKEN_ACCENT_GREEN
         };
         div()
             .id("menubar-footer")
             .flex()
             .items_center()
-            .px_3()
-            .py_2()
+            .px(px(20.0))
+            .py(px(14.0))
+            .bg(tx::TOKEN_BG_ELEVATED)
             .border_t_1()
-            .border_color(theme.colors.border)
+            .border_color(tx::TOKEN_GLASS_BORDER)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(px(10.0))
                     .child(
                         div()
                             .id("status-dot")
@@ -545,7 +569,7 @@ impl MenubarView {
                             .test_support()
                             .aria_label(format!("Updated at {updated}"))
                             .text_size(px(11.0))
-                            .text_color(theme.colors.muted_foreground)
+                            .text_color(tx::TOKEN_TEXT_TERTIARY)
                             .child(format!("Updated at {updated}")),
                     ),
             )
@@ -574,8 +598,9 @@ impl Render for MenubarView {
             .overflow_hidden()
             .rounded(theme.window_radius)
             .border_1()
-            .border_color(theme.colors.border)
-            .bg(theme.colors.background)
+            .border_color(tx::TOKEN_GLASS_BORDER)
+            .bg(tx::TOKEN_BG_BASE)
+            .text_color(tx::TOKEN_TEXT_PRIMARY)
             .child(self.render_header(cx))
             .children(show_tabs.then(|| self.render_tab_strip(counts, cx)))
             .children(self.render_error_banner(cx))

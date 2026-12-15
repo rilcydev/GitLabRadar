@@ -36,32 +36,61 @@
 //!   flag ("Scanning unreleased commits..."), NOT the radar one — the TS
 //!   `isUntagLoading` is deliberately separate (DataProvider.tsx doc).
 
-use gpui_kit::black;
-
-use crate::state::RadarModel;
-use gitlabradar_core::models::{UntagCommit, UntagProject};
-use gitlabradar_core::polling::UntagSnapshot;
 use gpui_kit::component::Theme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, px, relative, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _,
 };
 
+use crate::state::RadarModel;
+use crate::windows::theme_exact as tx;
+use gitlabradar_core::models::{UntagCommit, UntagProject};
+use gitlabradar_core::polling::UntagSnapshot;
+
 use super::fmt;
 
+/// `UntagTab.module.css .detailPanel` `rgba(0, 0, 0, 0.15)`.
+const HSLA_BLACK_15: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 0.0,
+    a: 0.15,
+};
+
 /// The `.item-time-badge` color tier (UntagProjectRow.tsx `badgeClass`):
-/// (background, text) per tier; every tier has a rule, no fallback needed —
-/// `fmt::untag_age_class` only ever returns these five. Orange has no base
-/// token in gpui-kit: warning/alert share `yellow` (the T18 approximation);
-/// critical keeps the lighter red text of `.badgeCritical`.
-fn badge_colors(badge_class: &str, theme: &Theme) -> (Hsla, Hsla) {
+/// (background, border, text) per `UntagTab.module.css` `.badge*`; every
+/// tier has a rule, no fallback needed — `fmt::untag_age_class` only ever
+/// returns these five. Alert uses the distinct `#f97316` tier; critical
+/// keeps the lighter `#f87171` text.
+fn badge_colors(badge_class: &str) -> (Hsla, Hsla, Hsla) {
     match badge_class {
-        "fresh" => (theme.colors.green.opacity(0.15), theme.colors.green),
-        "warning" | "alert" => (theme.colors.yellow.opacity(0.15), theme.colors.yellow),
-        "danger" => (theme.colors.red.opacity(0.15), theme.colors.red),
-        _ => (theme.colors.red.opacity(0.2), theme.colors.red_light),
+        "fresh" => (
+            tx::TOKEN_ACCENT_GREEN.opacity(0.15),
+            tx::TOKEN_ACCENT_GREEN.opacity(0.3),
+            tx::TOKEN_ACCENT_GREEN,
+        ),
+        "warning" => (
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.15),
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.3),
+            tx::TOKEN_ACCENT_ORANGE,
+        ),
+        "alert" => (
+            tx::ALERT_ORANGE.opacity(0.15),
+            tx::ALERT_ORANGE.opacity(0.3),
+            tx::ALERT_ORANGE,
+        ),
+        "danger" => (
+            tx::TOKEN_ACCENT_RED.opacity(0.15),
+            tx::TOKEN_ACCENT_RED.opacity(0.3),
+            tx::TOKEN_ACCENT_RED,
+        ),
+        _ => (
+            tx::TOKEN_ACCENT_RED.opacity(0.2),
+            tx::TOKEN_ACCENT_RED.opacity(0.4),
+            tx::CRITICAL_RED_LIGHT,
+        ),
     }
 }
 
@@ -82,10 +111,10 @@ fn commit_list(idx: usize, commits: &[UntagCommit], theme: &Theme) -> AnyElement
         .test_support()
         .mt(px(10.0))
         .p(px(10.0))
-        .rounded(px(6.0))
-        .bg(black().opacity(0.15))
+        .rounded(px(tx::RADIUS_SM))
+        .bg(HSLA_BLACK_15)
         .border_1()
-        .border_color(theme.colors.border);
+        .border_color(tx::TOKEN_GLASS_BORDER);
     for (i, commit) in commits.iter().enumerate() {
         let label = format!(
             "{} {} {}",
@@ -101,14 +130,14 @@ fn commit_list(idx: usize, commits: &[UntagCommit], theme: &Theme) -> AnyElement
                 .gap(px(8.0))
                 .py(px(6.0))
                 .when(i + 1 < commits.len(), |row| {
-                    row.border_b_1().border_color(theme.colors.border)
+                    row.border_b_1().border_color(tx::TOKEN_GLASS_BORDER)
                 })
                 .child(
                     div()
                         .font_family(theme.mono_font_family.clone())
                         .text_size(px(10.0))
-                        .text_color(theme.colors.magenta)
-                        .bg(theme.colors.magenta.opacity(0.1))
+                        .text_color(tx::TOKEN_ACCENT_PURPLE)
+                        .bg(tx::TOKEN_ACCENT_PURPLE.opacity(0.1))
                         .px(px(5.0))
                         .py(px(1.0))
                         .rounded(px(3.0))
@@ -120,7 +149,7 @@ fn commit_list(idx: usize, commits: &[UntagCommit], theme: &Theme) -> AnyElement
                         .flex_1()
                         .min_w_0()
                         .text_size(px(11.0))
-                        .text_color(theme.colors.foreground)
+                        .text_color(tx::TOKEN_TEXT_PRIMARY)
                         .truncate()
                         .child(commit.title.clone()),
                 )
@@ -128,7 +157,7 @@ fn commit_list(idx: usize, commits: &[UntagCommit], theme: &Theme) -> AnyElement
                     div()
                         .flex_shrink_0()
                         .text_size(px(10.0))
-                        .text_color(theme.colors.muted_foreground)
+                        .text_color(tx::TOKEN_TEXT_TERTIARY)
                         .child(commit.author_name.clone()),
                 ),
         );
@@ -173,7 +202,7 @@ fn row(
             .aria_label(project.project_path.clone())
             .text_size(px(12.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.colors.foreground)
+            .text_color(tx::TOKEN_TEXT_PRIMARY)
             .truncate()
             .child(project.project_path.clone()),
     );
@@ -200,15 +229,16 @@ fn row(
         .px(px(14.0))
         .py(px(12.0))
         .mb(px(8.0))
-        .bg(theme.colors.background)
+        .bg(tx::TOKEN_BG_CARD)
         .border_1()
-        .border_color(theme.colors.border)
-        .rounded(px(8.0))
+        .border_color(tx::TOKEN_GLASS_BORDER)
+        .rounded(px(tx::RADIUS_MD))
         .cursor_pointer()
+        // CSS-only: hover `--shadow-sm` box-shadow.
         .hover(move |style| {
             style
-                .bg(theme.colors.secondary)
-                .border_color(theme.colors.magenta.opacity(0.3))
+                .bg(tx::TOKEN_BG_CARD_HOVER)
+                .border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3))
         })
         .on_click({
             let url = project.project_web_url.clone();
@@ -223,14 +253,14 @@ fn row(
             // SVG → glyph stand-in, shell convention).
             div()
                 .size(px(32.0))
-                .rounded(px(6.0))
-                .bg(theme.colors.yellow)
+                .rounded(px(tx::RADIUS_SM))
+                .bg(tx::gradient_orange())
                 .flex()
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
                 .text_color(gpui_kit::white())
-                .text_size(px(12.0))
+                .text_size(px(16.0))
                 .child("◇"),
         )
         .child(content)
@@ -247,7 +277,7 @@ fn subtitle(
     age: Option<fmt::AgeInfo>,
     has_commits: bool,
     expanded: bool,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     // index.html:3757 — singular below 2.
     let count_label = commits_label(project.commits_ahead);
@@ -267,10 +297,10 @@ fn subtitle(
             .text_center()
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.colors.yellow)
-            .bg(theme.colors.yellow.opacity(0.1))
+            .text_color(tx::TOKEN_ACCENT_ORANGE)
+            .bg(tx::TOKEN_ACCENT_ORANGE.opacity(0.1))
             .border_1()
-            .border_color(theme.colors.yellow.opacity(0.2))
+            .border_color(tx::TOKEN_ACCENT_ORANGE.opacity(0.2))
             .px(px(6.0))
             .py(px(1.0))
             .rounded(px(4.0))
@@ -286,10 +316,10 @@ fn subtitle(
             .text_center()
             .text_size(px(11.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.colors.blue)
-            .bg(theme.colors.blue.opacity(0.1))
+            .text_color(tx::TOKEN_ACCENT_BLUE)
+            .bg(tx::TOKEN_ACCENT_BLUE.opacity(0.1))
             .border_1()
-            .border_color(theme.colors.blue.opacity(0.2))
+            .border_color(tx::TOKEN_ACCENT_BLUE.opacity(0.2))
             .px(px(6.0))
             .py(px(1.0))
             .rounded(px(4.0))
@@ -299,7 +329,7 @@ fn subtitle(
     // dates (never in real data) skip the badge rather than port TS's
     // "NaNd" — the pipelines-tab precedent.
     if let Some(age) = age {
-        let (bg, fg) = badge_colors(age.badge_class, theme);
+        let (bg, border, fg) = badge_colors(age.badge_class);
         line = line.child(
             div()
                 .id(SharedString::from(format!("untag-badge-{idx}")))
@@ -315,6 +345,8 @@ fn subtitle(
                 .py(px(2.0))
                 .rounded(px(6.0))
                 .bg(bg)
+                .border_1()
+                .border_color(border)
                 .text_color(fg)
                 .child(fmt::age(
                     project.last_tag_date.parse().expect("age parsed above"),
@@ -334,7 +366,7 @@ fn subtitle(
                 .cursor_pointer()
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.colors.magenta)
+                .text_color(tx::TOKEN_ACCENT_PURPLE)
                 .opacity(0.8)
                 .hover(|style| style.opacity(1.0))
                 .child(if expanded {
@@ -358,7 +390,7 @@ fn subtitle(
 
 /// TSX `EmptyState` for a fully settled untag cadence (`untag-empty`): tag
 /// icon → glyph stand-in. No action in the TSX.
-fn empty_state(theme: &Theme) -> AnyElement {
+fn empty_state(_theme: &Theme) -> AnyElement {
     div()
         .id("untag-empty")
         .test_support()
@@ -367,32 +399,38 @@ fn empty_state(theme: &Theme) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
         .py(px(48.0))
-        .px_6()
+        .px(px(24.0))
         .child(
             div()
-                .size(px(40.0))
+                .size(px(80.0))
+                .mb(px(20.0))
                 .rounded_full()
-                .bg(theme.colors.muted)
+                .bg(tx::TOKEN_BG_CARD)
+                .border_1()
+                .border_color(tx::TOKEN_GLASS_BORDER)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(18.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_size(px(32.0))
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child("◇"),
         )
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.foreground)
+                .text_color(tx::TOKEN_TEXT_PRIMARY)
+                .mb(px(8.0))
                 .child("All Tagged"),
         )
         .child(
             div()
-                .text_size(px(12.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_size(px(13.0))
+                .text_color(tx::TOKEN_TEXT_SECONDARY)
+                .mb(px(24.0))
+                .max_w(px(260.0))
+                .line_height(relative(1.5))
                 .child("All watched projects are up to date with their latest tags"),
         )
         .into_any_element()
@@ -400,7 +438,8 @@ fn empty_state(theme: &Theme) -> AnyElement {
 
 /// TSX loading state (`untag-loading`) — gated on the untag snapshot's own
 /// flag, not the radar one (module doc).
-fn loading_state(theme: &Theme) -> AnyElement {
+fn loading_state(_theme: &Theme) -> AnyElement {
+    // CSS-only: 0.8s linear loading-spin animation.
     div()
         .id("untag-loading")
         .test_support()
@@ -409,21 +448,34 @@ fn loading_state(theme: &Theme) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
         .py(px(48.0))
-        .px_6()
+        .px(px(24.0))
         .child(
             div()
+                .relative()
                 .size(px(40.0))
-                .rounded_full()
-                .border_3()
-                .border_color(theme.colors.border)
-                .bg(theme.colors.yellow.opacity(0.2)),
+                .mb(px(16.0))
+                .child(
+                    div()
+                        .size(px(40.0))
+                        .rounded_full()
+                        .border_3()
+                        .border_color(tx::TOKEN_GLASS_BORDER),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(10.0))
+                        .w(px(20.0))
+                        .h(px(3.0))
+                        .bg(tx::TOKEN_ACCENT_PURPLE),
+                ),
         )
         .child(
             div()
                 .text_size(px(14.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_SECONDARY)
                 .child("Scanning unreleased commits..."),
         )
         .into_any_element()
@@ -434,7 +486,7 @@ fn loading_state(theme: &Theme) -> AnyElement {
 /// (index.html:3750, `resetUntagExclusionsBtn`). Rendered even when the
 /// project list itself is empty — the gate above only bails when BOTH the
 /// list and the count are zero.
-fn exclusion_notice(model: &Entity<RadarModel>, count: usize, theme: &Theme) -> AnyElement {
+fn exclusion_notice(model: &Entity<RadarModel>, count: usize, _theme: &Theme) -> AnyElement {
     let label = format!(
         "{count} project{} excluded (no tags)",
         if count > 1 { "s" } else { "" }
@@ -449,12 +501,12 @@ fn exclusion_notice(model: &Entity<RadarModel>, count: usize, theme: &Theme) -> 
         .px(px(12.0))
         .py(px(8.0))
         .mb(px(12.0))
-        .rounded(px(6.0))
-        .bg(theme.colors.yellow.opacity(0.08))
+        .rounded(px(tx::RADIUS_SM))
+        .bg(tx::TOKEN_ACCENT_ORANGE.opacity(0.08))
         .border_1()
-        .border_color(theme.colors.yellow.opacity(0.15))
+        .border_color(tx::TOKEN_ACCENT_ORANGE.opacity(0.15))
         .text_size(px(11.0))
-        .text_color(theme.colors.muted_foreground)
+        .text_color(tx::TOKEN_TEXT_SECONDARY)
         .child(label)
         .child(
             div()
@@ -465,13 +517,13 @@ fn exclusion_notice(model: &Entity<RadarModel>, count: usize, theme: &Theme) -> 
                 .px(px(10.0))
                 .py(px(3.0))
                 .rounded(px(6.0))
-                .bg(theme.colors.yellow.opacity(0.15))
+                .bg(tx::TOKEN_ACCENT_ORANGE.opacity(0.15))
                 .border_1()
-                .border_color(theme.colors.yellow.opacity(0.3))
+                .border_color(tx::TOKEN_ACCENT_ORANGE.opacity(0.3))
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.colors.yellow)
-                .hover(move |style| style.bg(theme.colors.yellow.opacity(0.25)))
+                .text_color(tx::TOKEN_ACCENT_ORANGE)
+                .hover(move |style| style.bg(tx::TOKEN_ACCENT_ORANGE.opacity(0.25)))
                 .child("Reset exclusions")
                 .on_click({
                     let model = model.clone();

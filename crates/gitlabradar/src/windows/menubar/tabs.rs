@@ -11,9 +11,11 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::Theme;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, relative, AnyElement, App, Div, ElementId, FontWeight, Hsla, IntoElement,
+    div, px, relative, white, AnyElement, App, Background, Div, ElementId, FontWeight, IntoElement,
     SharedString, Stateful, TestSupportExt as _, Window,
 };
+
+use crate::windows::theme_exact as tx;
 
 /// [`row_card`]'s registered row element (`Observed` under test-support,
 /// the plain element otherwise).
@@ -123,8 +125,11 @@ pub fn tab_strip(
         .id("menubar-tabs")
         .test_support()
         .w_full()
+        .px(px(20.0))
+        .py(px(12.0))
+        .bg(tx::TOKEN_BG_ELEVATED)
         .border_b_1()
-        .border_color(theme.colors.border)
+        .border_color(tx::TOKEN_GLASS_BORDER)
         .child(
             TabBar::new("menubar-tabbar")
                 .underline()
@@ -137,20 +142,23 @@ pub fn tab_strip(
 
 /// Small rounded count pill shown as the tab's suffix (the TSX
 /// `tabBadge` span; ids `mrCount`/`pipelineCount`/`releaseCount`/`untagCount`).
-fn count_badge(kind: TabKind, count: usize, theme: &Theme) -> AnyElement {
+/// `MenubarApp.module.css .tabBadge`: `rgba(255,255,255,0.15)` bg, `3px 8px`
+/// padding, radius 20px, 10px semibold, min-width 20px.
+fn count_badge(kind: TabKind, count: usize, _theme: &Theme) -> AnyElement {
     div()
         .id(SharedString::from(format!("tab-badge-{}", kind.key())))
         .test_support()
         .aria_label(count.to_string())
-        .px(px(5.0))
-        .py(px(0.5))
-        .min_w(px(14.0))
+        .px(px(8.0))
+        .py(px(3.0))
+        .min_w(px(20.0))
         .flex()
         .justify_center()
-        .rounded_full()
-        .bg(theme.colors.muted)
-        .text_color(theme.colors.muted_foreground)
+        .rounded(px(20.0))
+        .bg(white().opacity(0.15))
+        .text_color(tx::TOKEN_TEXT_PRIMARY)
         .text_size(px(10.0))
+        .font_weight(FontWeight::SEMIBOLD)
         .line_height(relative(1.0))
         .child(count.to_string())
         .into_any_element()
@@ -170,7 +178,7 @@ pub struct Section {
     /// title is data, not a static literal like the MR sections'.
     title: SharedString,
     count: usize,
-    icon_color: Option<Hsla>,
+    icon_color: Option<Background>,
     children: Vec<AnyElement>,
 }
 
@@ -186,9 +194,10 @@ impl Section {
     }
 
     /// Colors the header's icon box (TSX `iconBackground`; release/PO
-    /// sections — Tasks 19-20 — keep a green one).
-    pub fn icon_color(mut self, color: Hsla) -> Self {
-        self.icon_color = Some(color);
+    /// sections — Tasks 19-20 — keep a green one). Accepts either a solid
+    /// [`Hsla`] or a [`Background`] gradient (`--gradient-*`).
+    pub fn icon_color<C: Into<Background>>(mut self, color: C) -> Self {
+        self.icon_color = Some(color.into());
         self
     }
 
@@ -199,7 +208,7 @@ impl Section {
 
     /// Renders the section, or `None` when it collapses (TS: empty sections
     /// render nothing at all).
-    pub fn render(self, theme: &Theme) -> Option<AnyElement> {
+    pub fn render(self, _theme: &Theme) -> Option<AnyElement> {
         if self.count == 0 && self.children.is_empty() {
             return None;
         }
@@ -209,7 +218,8 @@ impl Section {
             .flex()
             .items_center()
             .gap_2()
-            .pl_1();
+            .pl(px(4.0))
+            .mb(px(12.0));
         header = header.children(self.icon_color.map(|color| {
             // index.html:405-423: 18px rounded box, one white circle glyph
             // inside.
@@ -220,29 +230,28 @@ impl Section {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().size(px(10.0)).rounded_full().bg(gpui_kit::white()))
+                .child(div().size(px(10.0)).rounded_full().bg(white()))
         }));
         header = header.child(
             div()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child(self.title.to_uppercase()),
         );
         header = header.child(
             div()
                 .ml_auto()
                 .text_size(px(10.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_MUTED)
                 .child(self.count.to_string()),
         );
         Some(
             div()
                 .id(self.id)
-                .mb_4()
+                .mb(px(20.0))
                 .flex()
                 .flex_col()
-                .gap_1()
                 .child(header)
                 .children(self.children)
                 .into_any_element(),
@@ -255,7 +264,10 @@ impl Section {
 /// absolutely-positioned layers (the MR age accent bar) anchor to it, like
 /// `ItemCard`'s `.item` in the TS. Registered for UI-test queries
 /// (`Observed` wraps the stateful div under test-support).
-pub fn row_card(id: impl Into<ElementId>, theme: &Theme) -> ObservedRow {
+pub fn row_card(id: impl Into<ElementId>, _theme: &Theme) -> ObservedRow {
+    // ItemCard.module.css `.item`: `14px 16px` padding, `--bg-card-menubar`,
+    // 1px `--glass-border`, `--radius-lg` (16px), `10px` margin-bottom;
+    // hover `--bg-card-hover-menubar` + `rgba(139,92,246,0.2)` border.
     div()
         .id(id)
         .test_support()
@@ -264,10 +276,18 @@ pub fn row_card(id: impl Into<ElementId>, theme: &Theme) -> ObservedRow {
         .flex_col()
         .relative()
         .overflow_hidden()
-        .rounded(theme.radius)
-        .px_2()
-        .py_1p5()
-        .hover(move |style| style.bg(theme.colors.secondary))
+        .rounded(px(tx::RADIUS_LG))
+        .px(px(16.0))
+        .py(px(14.0))
+        .mb(px(10.0))
+        .bg(tx::TOKEN_BG_CARD)
+        .border_1()
+        .border_color(tx::TOKEN_GLASS_BORDER)
+        .hover(move |style| {
+            style
+                .bg(tx::TOKEN_BG_CARD_HOVER)
+                .border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.2))
+        })
 }
 
 /// Canned domain fixtures shared by the menubar shell tests (same shapes

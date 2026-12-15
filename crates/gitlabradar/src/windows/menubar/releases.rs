@@ -44,13 +44,14 @@ use gitlabradar_core::models::{Deployment, DeploymentStatus, Release};
 use gitlabradar_core::store::ConfigStore;
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    div, px, white, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _,
+    div, px, relative, white, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _,
 };
 
 use super::fmt;
 use super::tabs::{self, Section};
+use crate::windows::theme_exact as tx;
 
 // index.html:3188-3193 / ReleasesTab.tsx `DEPLOYMENT_STATUS_TEXT`: the known
 // statuses' display words; `DeploymentStatus` is a closed enum, so the TS
@@ -70,29 +71,27 @@ fn status_text(status: DeploymentStatus) -> &'static str {
 /// rules; `canceled` has NO rule (verified against the source) and falls
 /// back to the unstyled base `.deploymentBadge` — `None` here means "no
 /// chip colors", exactly like the pipelines tab's canceled status chip. No
-/// orange base token in gpui-kit: created's accent-orange maps to `yellow`
-/// (the T17/T18 approximation).
-fn badge_colors(status: DeploymentStatus, theme: &Theme) -> Option<(Hsla, Hsla, Hsla)> {
+fn badge_colors(status: DeploymentStatus) -> Option<(Hsla, Hsla, Hsla)> {
     match status {
         DeploymentStatus::Success => Some((
-            theme.colors.green.opacity(0.15),
-            theme.colors.green.opacity(0.3),
-            theme.colors.green,
+            tx::TOKEN_ACCENT_GREEN.opacity(0.15),
+            tx::TOKEN_ACCENT_GREEN.opacity(0.3),
+            tx::TOKEN_ACCENT_GREEN,
         )),
         DeploymentStatus::Running => Some((
-            theme.colors.blue.opacity(0.15),
-            theme.colors.blue.opacity(0.3),
-            theme.colors.blue,
+            tx::TOKEN_ACCENT_BLUE.opacity(0.15),
+            tx::TOKEN_ACCENT_BLUE.opacity(0.3),
+            tx::TOKEN_ACCENT_BLUE,
         )),
         DeploymentStatus::Failed => Some((
-            theme.colors.red.opacity(0.15),
-            theme.colors.red.opacity(0.3),
-            theme.colors.red,
+            tx::TOKEN_ACCENT_RED.opacity(0.15),
+            tx::TOKEN_ACCENT_RED.opacity(0.3),
+            tx::TOKEN_ACCENT_RED,
         )),
         DeploymentStatus::Created => Some((
-            theme.colors.yellow.opacity(0.15),
-            theme.colors.yellow.opacity(0.3),
-            theme.colors.yellow,
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.15),
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.3),
+            tx::TOKEN_ACCENT_ORANGE,
         )),
         DeploymentStatus::Canceled => None,
     }
@@ -137,7 +136,7 @@ fn deployment_rows(release: &Release, theme: &Theme) -> AnyElement {
         .mt(px(10.0))
         .pt(px(10.0))
         .border_t_1()
-        .border_color(theme.colors.border);
+        .border_color(tx::TOKEN_GLASS_BORDER);
     match release.deployments.as_deref() {
         None | Some(&[]) => block = block.child(not_deployed_badge(id, theme)),
         Some(deployments) => {
@@ -152,7 +151,7 @@ fn deployment_rows(release: &Release, theme: &Theme) -> AnyElement {
 /// TSX `deploymentBadgeNone`: the muted "Not deployed" badge with
 /// ReleasesTab's circle-plus icon (a plus sign inside the outline — the PO
 /// view's bare-circle variant is a different icon set, Task 20's concern).
-fn not_deployed_badge(release_id: i64, theme: &Theme) -> AnyElement {
+fn not_deployed_badge(release_id: i64, _theme: &Theme) -> AnyElement {
     div()
         .id(SharedString::from(format!(
             "release-not-deployed-{release_id}"
@@ -167,10 +166,10 @@ fn not_deployed_badge(release_id: i64, theme: &Theme) -> AnyElement {
         .rounded(px(8.0))
         .text_size(px(11.0))
         .font_weight(FontWeight::MEDIUM)
-        .bg(theme.colors.background)
+        .bg(tx::TOKEN_BG_CARD)
         .border_1()
-        .border_color(theme.colors.border)
-        .text_color(theme.colors.muted_foreground)
+        .border_color(tx::TOKEN_GLASS_BORDER)
+        .text_color(tx::TOKEN_TEXT_TERTIARY)
         .child("⊕")
         .child("Not deployed")
         .into_any_element()
@@ -179,7 +178,7 @@ fn not_deployed_badge(release_id: i64, theme: &Theme) -> AnyElement {
 /// One `.releaseDeploymentRow`: status badge (icon + status word), the
 /// environment (uppercased small caps), an optional "by {name}" and the
 /// deployment datetime pushed right.
-fn deployment_row(release_id: i64, dep: &Deployment, theme: &Theme) -> AnyElement {
+fn deployment_row(release_id: i64, dep: &Deployment, _theme: &Theme) -> AnyElement {
     let text = status_text(dep.status);
     let env = dep.environment.to_uppercase();
     let mut row = div()
@@ -203,15 +202,15 @@ fn deployment_row(release_id: i64, dep: &Deployment, theme: &Theme) -> AnyElemen
         .font_weight(FontWeight::MEDIUM)
         .child(icon_glyph(dep.status))
         .child(text);
-    row = row.child(match badge_colors(dep.status, theme) {
+    row = row.child(match badge_colors(dep.status) {
         Some((bg, border, fg)) => badge.bg(bg).border_1().border_color(border).text_color(fg),
         // Canceled / unknown: the unstyled base badge — no colors at all.
-        None => badge.text_color(theme.colors.foreground),
+        None => badge.text_color(tx::TOKEN_TEXT_PRIMARY),
     });
     row = row.child(
         div()
             .text_size(px(10.0))
-            .text_color(theme.colors.muted_foreground)
+            .text_color(tx::TOKEN_TEXT_TERTIARY)
             .child(env),
     );
     if let Some(trigger) = &dep.triggered_by {
@@ -219,7 +218,7 @@ fn deployment_row(release_id: i64, dep: &Deployment, theme: &Theme) -> AnyElemen
             div()
                 .italic()
                 .text_size(px(10.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child(format!("by {}", trigger.name)),
         );
     }
@@ -229,7 +228,7 @@ fn deployment_row(release_id: i64, dep: &Deployment, theme: &Theme) -> AnyElemen
             div()
                 .ml_auto()
                 .text_size(px(10.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_MUTED)
                 .child(fmt::full_datetime(at)),
         );
     }
@@ -264,7 +263,7 @@ fn row(
             .aria_label(title.clone())
             .text_size(px(13.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.colors.foreground)
+            .text_color(tx::TOKEN_TEXT_PRIMARY)
             .truncate()
             .mb(px(4.0))
             .child(title),
@@ -280,10 +279,10 @@ fn row(
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(6.0))
-                .bg(theme.colors.magenta.opacity(0.15))
+                .bg(tx::TOKEN_ACCENT_PURPLE.opacity(0.15))
                 .border_1()
-                .border_color(theme.colors.magenta.opacity(0.3))
-                .text_color(theme.colors.magenta)
+                .border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3))
+                .text_color(tx::TOKEN_ACCENT_PURPLE)
                 .child(release.tag_name.clone()),
         ),
     );
@@ -292,19 +291,20 @@ fn row(
     let mut line = div()
         .flex()
         .items_start()
-        .gap_2p5()
+        .gap(px(14.0))
         .child(
-            // index.html:3236 `.item-icon.release`: green box, check circle.
+            // index.html:3236 `.item-icon.release`: green gradient box
+            // (`--radius-md` 12px), 18px check circle.
             div()
                 .size(px(40.0))
-                .rounded(px(8.0))
+                .rounded(px(tx::RADIUS_MD))
                 .flex()
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .bg(theme.colors.green)
+                .bg(tx::gradient_green())
                 .text_color(white())
-                .text_size(px(14.0))
+                .text_size(px(18.0))
                 .child("✓"),
         )
         .child(content);
@@ -318,7 +318,7 @@ fn row(
                 .flex_shrink_0()
                 .mt(px(2.0))
                 .text_size(px(11.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child(age),
         );
     }
@@ -346,7 +346,7 @@ fn dismiss_button(
     release: &Release,
     config: &Arc<ConfigStore>,
     model: &Entity<RadarModel>,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     let id = release.id;
     div()
@@ -362,13 +362,13 @@ fn dismiss_button(
         .flex_shrink_0()
         .ml(px(8.0))
         .text_size(px(11.0))
-        .text_color(theme.colors.muted_foreground)
+        .text_color(tx::TOKEN_TEXT_TERTIARY)
         .opacity(0.0)
         .group_hover("release", |style| style.opacity(1.0))
         .hover(move |style| {
             style
-                .bg(theme.colors.red.opacity(0.15))
-                .text_color(theme.colors.red)
+                .bg(tx::TOKEN_ACCENT_RED.opacity(0.15))
+                .text_color(tx::TOKEN_ACCENT_RED)
         })
         // Glyph stands in for the TSX × SVG; icons/assets are wired in
         // Task 23.
@@ -387,7 +387,8 @@ fn dismiss_button(
 }
 
 /// TSX loading state (`releases-loading`).
-fn loading_state(theme: &Theme) -> AnyElement {
+fn loading_state(_theme: &Theme) -> AnyElement {
+    // CSS-only: 0.8s linear loading-spin animation.
     div()
         .id("releases-loading")
         .test_support()
@@ -396,21 +397,34 @@ fn loading_state(theme: &Theme) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
         .py(px(48.0))
-        .px_6()
+        .px(px(24.0))
         .child(
             div()
+                .relative()
                 .size(px(40.0))
-                .rounded_full()
-                .border_3()
-                .border_color(theme.colors.border)
-                .bg(theme.colors.green.opacity(0.2)),
+                .mb(px(16.0))
+                .child(
+                    div()
+                        .size(px(40.0))
+                        .rounded_full()
+                        .border_3()
+                        .border_color(tx::TOKEN_GLASS_BORDER),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(10.0))
+                        .w(px(20.0))
+                        .h(px(3.0))
+                        .bg(tx::TOKEN_ACCENT_PURPLE),
+                ),
         )
         .child(
             div()
                 .text_size(px(14.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_SECONDARY)
                 .child("Loading releases..."),
         )
         .into_any_element()
@@ -421,7 +435,7 @@ fn loading_state(theme: &Theme) -> AnyElement {
 /// (unlike the pipelines tab, whose action was unreachable): with accounts
 /// configured but no watched releases it is reachable — the click opens
 /// (or focuses) the preferences window.
-fn empty_state(theme: &Theme) -> AnyElement {
+fn empty_state(_theme: &Theme) -> AnyElement {
     div()
         .id("releases-empty")
         .test_support()
@@ -430,32 +444,38 @@ fn empty_state(theme: &Theme) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
         .py(px(48.0))
-        .px_6()
+        .px(px(24.0))
         .child(
             div()
-                .size(px(40.0))
+                .size(px(80.0))
+                .mb(px(20.0))
                 .rounded_full()
-                .bg(theme.colors.muted)
+                .bg(tx::TOKEN_BG_CARD)
+                .border_1()
+                .border_color(tx::TOKEN_GLASS_BORDER)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(18.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_size(px(32.0))
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child("↓"),
         )
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.foreground)
+                .text_color(tx::TOKEN_TEXT_PRIMARY)
+                .mb(px(8.0))
                 .child("No Releases"),
         )
         .child(
             div()
-                .text_size(px(12.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_size(px(13.0))
+                .text_color(tx::TOKEN_TEXT_SECONDARY)
+                .mb(px(24.0))
+                .max_w(px(260.0))
+                .line_height(relative(1.5))
                 .child("Configure projects to follow in preferences to see their releases"),
         )
         .child(
@@ -467,8 +487,8 @@ fn empty_state(theme: &Theme) -> AnyElement {
                 .px(px(20.0))
                 .py(px(10.0))
                 .mt(px(8.0))
-                .rounded(theme.radius)
-                .bg(theme.colors.magenta)
+                .rounded(px(tx::RADIUS_MD))
+                .bg(tx::gradient_purple())
                 .text_color(white())
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -488,7 +508,7 @@ fn dismissed_notice(
     count: usize,
     config: &Arc<ConfigStore>,
     model: &Entity<RadarModel>,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     div()
         .id("dismissed-releases-notice")
@@ -501,15 +521,15 @@ fn dismissed_notice(
         .items_center()
         .justify_center()
         .gap_2()
-        .px_4()
+        .px(px(16.0))
         .py(px(10.0))
         .mb(px(12.0))
-        .rounded(theme.radius)
-        .bg(theme.colors.background)
+        .rounded(px(tx::RADIUS_MD))
+        .bg(tx::TOKEN_BG_CARD)
         .border_1()
-        .border_color(theme.colors.border)
+        .border_color(tx::TOKEN_GLASS_BORDER)
         .text_size(px(12.0))
-        .text_color(theme.colors.muted_foreground)
+        .text_color(tx::TOKEN_TEXT_SECONDARY)
         .child(format!(
             "{count} release{} hidden",
             if count > 1 { "s" } else { "" }
@@ -524,13 +544,13 @@ fn dismissed_notice(
                 .py(px(4.0))
                 .rounded(px(6.0))
                 .border_1()
-                .border_color(theme.colors.border)
+                .border_color(tx::TOKEN_GLASS_BORDER)
                 .text_size(px(11.0))
-                .text_color(theme.colors.foreground)
+                .text_color(tx::TOKEN_TEXT_PRIMARY)
                 .hover(move |style| {
                     style
-                        .bg(theme.colors.secondary)
-                        .border_color(theme.colors.magenta)
+                        .bg(tx::TOKEN_BG_CARD_HOVER)
+                        .border_color(tx::TOKEN_ACCENT_PURPLE)
                 })
                 .child("Show all")
                 .on_click({
@@ -602,15 +622,13 @@ pub fn render_tab(model: &Entity<RadarModel>, config: Arc<ConfigStore>, cx: &App
     }
 
     for (project, project_releases) in group_by_project(&visible) {
-        // index.html:3178-3185 — green icon background (TSX inline
-        // `var(--gradient-green)`; gradients → solid fills, the T17
-        // approximation).
+        // index.html:3178-3185 — `var(--gradient-green)` icon background.
         let mut section = Section::new(
             SharedString::from(format!("section-releases-{project}")),
             project,
             project_releases.len(),
         )
-        .icon_color(theme.colors.green);
+        .icon_color(tx::gradient_green());
         for release in &project_releases {
             section = section.child(row(release, &config, model, theme));
         }

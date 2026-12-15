@@ -31,14 +31,16 @@ use gitlabradar_core::models::{MergeRequest, MergeRequestAuthor, MrNote, Pipelin
 use gitlabradar_core::store::{AccountsStore, ConfigStore};
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::{Sizable as _, Size as ComponentSize, Theme};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, AnyElement, App, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _,
+    div, px, relative, AnyElement, App, Background, Entity, FocusHandle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
 };
 
 use super::fmt;
 use super::tabs::{self, Section};
+use crate::windows::theme_exact as tx;
 
 /// One `renderSection` call of TSX `MergeRequestsTab` (`SECTIONS`): the tab
 /// renders these in order, skipping sections whose role has no visible MR
@@ -47,11 +49,9 @@ struct MrSection {
     title: &'static str,
     role: UserRole,
     key: &'static str,
-    /// `iconBackground` gradient hue (TSX `--gradient-*`), as a theme-token
-    /// accessor — no orange/purple base tokens exist in gpui-kit, so orange
-    /// ≈ `yellow` and purple ≈ `magenta` (approximations noted in the task
-    /// report).
-    accent: fn(&Theme) -> Hsla,
+    /// `iconBackground` gradient (TSX `--gradient-*`), ported exactly from
+    /// `tokens.css`.
+    accent: fn() -> Background,
 }
 
 const SECTIONS: [MrSection; 5] = [
@@ -90,7 +90,11 @@ const SECTIONS: [MrSection; 5] = [
 /// TSX loading state (`mrs-loading`): centered "Loading merge requests…"
 /// with the spinner glyph standing in for the CSS-animated ring (no
 /// animations in gpui — noted in the task report).
-fn loading_state(theme: &Theme) -> AnyElement {
+fn loading_state(_theme: &Theme) -> AnyElement {
+    // MergeRequestsTab.module.css `.loadingState`/`.loadingSpinner`/
+    // `.loadingText`: 40px ring, 3px glass-border, accent-purple top, 14px
+    // text-secondary. Since 0.3 resolves one border colour, the purple top
+    // is a short arc overlay; the CSS spin animation is a known gap.
     div()
         .id("mrs-loading")
         .test_support()
@@ -99,44 +103,57 @@ fn loading_state(theme: &Theme) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
         .py(px(48.0))
-        .px_6()
+        .px(px(24.0))
         .child(
             div()
+                .relative()
                 .size(px(40.0))
-                .rounded_full()
-                .border_3()
-                .border_color(theme.colors.border)
-                .bg(theme.colors.magenta.opacity(0.2)),
+                .mb(px(16.0))
+                .child(
+                    div()
+                        .size(px(40.0))
+                        .rounded_full()
+                        .border_3()
+                        .border_color(tx::TOKEN_GLASS_BORDER),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(10.0))
+                        .w(px(20.0))
+                        .h(px(3.0))
+                        .bg(tx::TOKEN_ACCENT_PURPLE),
+                ),
         )
         .child(
             div()
                 .text_size(px(14.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_SECONDARY)
                 .child("Loading merge requests..."),
         )
         .into_any_element()
 }
 
-fn orange(theme: &Theme) -> Hsla {
-    theme.colors.yellow
+fn orange() -> Background {
+    tx::gradient_orange()
 }
 
-fn red(theme: &Theme) -> Hsla {
-    theme.colors.red
+fn red() -> Background {
+    tx::gradient_red()
 }
 
-fn blue(theme: &Theme) -> Hsla {
-    theme.colors.blue
+fn blue() -> Background {
+    tx::gradient_blue()
 }
 
-fn green(theme: &Theme) -> Hsla {
-    theme.colors.green
+fn green() -> Background {
+    tx::gradient_green()
 }
 
-fn magenta(theme: &Theme) -> Hsla {
-    theme.colors.magenta
+fn magenta() -> Background {
+    tx::gradient_purple()
 }
 
 /// The MR tab body: dismissed notice, then one collapsed-when-empty section
@@ -174,7 +191,6 @@ pub fn render_tab(
         .test_support()
         .flex()
         .flex_col()
-        .gap_2()
         .w_full();
 
     if dismissed_count > 0 {
@@ -197,7 +213,7 @@ pub fn render_tab(
             section.title,
             items.len(),
         )
-        .icon_color((section.accent)(theme));
+        .icon_color((section.accent)());
         for mr in &items {
             block = block.child(row(mr, &config, &accounts, model, cx, theme));
         }
@@ -212,7 +228,7 @@ fn dismissed_notice(
     count: usize,
     config: &Arc<ConfigStore>,
     model: &Entity<RadarModel>,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     div()
         .id("dismissed-notice")
@@ -225,14 +241,15 @@ fn dismissed_notice(
         .items_center()
         .justify_center()
         .gap_2()
-        .px_4()
-        .py(px(10.))
-        .rounded(theme.radius)
-        .bg(theme.colors.background)
+        .px(px(16.0))
+        .py(px(10.0))
+        .mb(px(12.0))
+        .rounded(px(tx::RADIUS_MD))
+        .bg(tx::TOKEN_BG_CARD)
         .border_1()
-        .border_color(theme.colors.border)
-        .text_size(px(12.))
-        .text_color(theme.colors.muted_foreground)
+        .border_color(tx::TOKEN_GLASS_BORDER)
+        .text_size(px(12.0))
+        .text_color(tx::TOKEN_TEXT_SECONDARY)
         .child(format!(
             "{count} MR{} hidden",
             if count > 1 { "s" } else { "" }
@@ -243,17 +260,17 @@ fn dismissed_notice(
                 .test_support()
                 .aria_label("Show all")
                 .cursor_pointer()
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(px(6.))
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
                 .border_1()
-                .border_color(theme.colors.border)
-                .text_size(px(11.))
-                .text_color(theme.colors.foreground)
+                .border_color(tx::TOKEN_GLASS_BORDER)
+                .text_size(px(11.0))
+                .text_color(tx::TOKEN_TEXT_PRIMARY)
                 .hover(move |style| {
                     style
-                        .bg(theme.colors.secondary)
-                        .border_color(theme.colors.magenta)
+                        .bg(tx::TOKEN_BG_CARD_HOVER)
+                        .border_color(tx::TOKEN_ACCENT_PURPLE)
                 })
                 .child("Show all")
                 .on_click({
@@ -270,12 +287,16 @@ fn dismissed_notice(
 /// TSX `EmptyState` for a fully empty tab. The shell gates no-accounts out
 /// before any tab body renders, so the "Configure GitLab" action of the
 /// TSX empty state is unreachable here and not ported.
-fn empty_state(has_accounts: bool, theme: &Theme) -> AnyElement {
+fn empty_state(has_accounts: bool, _theme: &Theme) -> AnyElement {
     let message = if has_accounts {
         "No open merge requests found for your account"
     } else {
         "Add your GitLab account to track your merge requests in real-time"
     };
+    // EmptyState.module.css: 48px 24px padding, 80px glass circle (20px
+    // margin-bottom), 16px semibold title (8px mb), 13px secondary desc
+    // (24px mb, max-width 260px, line-height 1.5). The blurred purple halo
+    // (`::before` + `filter: blur(10px)`) is CSS-only.
     div()
         .id("mrs-empty")
         .test_support()
@@ -284,34 +305,40 @@ fn empty_state(has_accounts: bool, theme: &Theme) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
         .py(px(48.0))
-        .px_6()
+        .px(px(24.0))
         .child(
             div()
-                .size(px(40.0))
+                .size(px(80.0))
+                .mb(px(20.0))
                 .rounded_full()
-                .bg(theme.colors.muted)
+                .bg(tx::TOKEN_BG_CARD)
+                .border_1()
+                .border_color(tx::TOKEN_GLASS_BORDER)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(18.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_size(px(32.0))
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 // Glyph stands in for the TSX SVG; icons/assets are wired
                 // in Task 23.
                 .child("⧉"),
         )
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.foreground)
+                .text_color(tx::TOKEN_TEXT_PRIMARY)
+                .mb(px(8.0))
                 .child("No Merge Requests"),
         )
         .child(
             div()
-                .text_size(px(12.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_size(px(13.0))
+                .text_color(tx::TOKEN_TEXT_SECONDARY)
+                .mb(px(24.0))
+                .max_w(px(260.0))
+                .line_height(relative(1.5))
                 .child(message),
         )
         .into_any_element()
@@ -372,7 +399,7 @@ fn row(
         })
         .relative();
 
-    if let Some(bar_color) = age.and_then(|age| age_bar_color(theme, age.item_class)) {
+    if let Some(bar_color) = age.and_then(|age| age_bar_color(age.item_class)) {
         card = card.child(
             div()
                 .absolute()
@@ -443,7 +470,7 @@ fn row_header(
                 div()
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.colors.muted_foreground)
+                    .text_color(tx::TOKEN_TEXT_SECONDARY)
                     .truncate()
                     .child(if mr.author.name.is_empty() {
                         "Unknown".to_string()
@@ -454,7 +481,7 @@ fn row_header(
             .child(
                 div()
                     .text_size(px(10.0))
-                    .text_color(theme.colors.muted_foreground)
+                    .text_color(tx::TOKEN_TEXT_TERTIARY)
                     .child(format!("@{}", mr.author.username)),
             ),
     );
@@ -473,14 +500,15 @@ fn row_header(
             .items_center()
             .justify_center()
             .rounded(px(6.0))
+            .ml(px(8.0))
             .cursor_pointer()
             .text_size(px(11.0))
-            .text_color(theme.colors.muted_foreground)
+            .text_color(tx::TOKEN_TEXT_TERTIARY)
             .opacity(0.5)
             .hover(move |style| {
                 style
-                    .bg(theme.colors.red.opacity(0.15))
-                    .text_color(theme.colors.red)
+                    .bg(tx::TOKEN_ACCENT_RED.opacity(0.15))
+                    .text_color(tx::TOKEN_ACCENT_RED)
                     .opacity(1.0)
             })
             // Glyph stands in for the TSX SVG; icons/assets are wired in
@@ -501,7 +529,7 @@ fn row_header(
 }
 
 /// TSX `.item-avatar`: the 28px author avatar with the initial fallback.
-fn author_avatar(author: &MergeRequestAuthor, theme: &Theme) -> impl IntoElement {
+fn author_avatar(author: &MergeRequestAuthor, _theme: &Theme) -> impl IntoElement {
     let mut avatar =
         Avatar::new()
             .with_size(ComponentSize::Size(px(28.0)))
@@ -518,7 +546,7 @@ fn author_avatar(author: &MergeRequestAuthor, theme: &Theme) -> impl IntoElement
     div()
         .flex()
         .flex_shrink_0()
-        .text_color(theme.colors.foreground)
+        .text_color(tx::TOKEN_TEXT_PRIMARY)
         .child(avatar)
 }
 
@@ -529,20 +557,23 @@ fn notes_badge(
     mr: &MergeRequest,
     model: &Entity<RadarModel>,
     accounts: &Arc<AccountsStore>,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     let mentioned = mr.user_mentioned_in_notes;
+    // MergeRequestRow.module.css `.notesBadge` / `.notesBadgeMentioned`:
+    // purple `#8B5CF6` tint `.12`/border `.25`; mentioned amber `#F59E0B`
+    // `.2`/border `.4`. The mention pulse animation is CSS-only.
     let (bg, border, fg) = if mentioned {
         (
-            theme.colors.yellow.opacity(0.2),
-            theme.colors.yellow.opacity(0.4),
-            theme.colors.yellow,
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.2),
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.4),
+            tx::TOKEN_ACCENT_ORANGE,
         )
     } else {
         (
-            theme.colors.magenta.opacity(0.12),
-            theme.colors.magenta.opacity(0.25),
-            theme.colors.magenta,
+            tx::TOKEN_ACCENT_PURPLE.opacity(0.12),
+            tx::TOKEN_ACCENT_PURPLE.opacity(0.25),
+            tx::TOKEN_ACCENT_PURPLE,
         )
     };
     div()
@@ -559,7 +590,7 @@ fn notes_badge(
         .gap(px(3.0))
         .px(px(7.0))
         .py(px(2.0))
-        .rounded_full()
+        .rounded(px(10.0))
         .flex_shrink_0()
         .bg(bg)
         .border_1()
@@ -607,11 +638,11 @@ fn member_picker_ui(
         .flex()
         .flex_col()
         .gap_0p5()
-        .p_1p5()
-        .rounded(theme.radius)
-        .bg(theme.colors.popover)
+        .p(px(4.0))
+        .rounded(px(tx::RADIUS_MD))
+        .bg(tx::TOKEN_BG_ELEVATED)
         .border_1()
-        .border_color(theme.colors.border)
+        .border_color(tx::TOKEN_GLASS_BORDER)
         // TSX: clicks inside the dropdown never reach the document-click
         // closer (or the row's open-url).
         .on_click(|_, _, cx| cx.stop_propagation());
@@ -658,7 +689,7 @@ fn search_field(
     focus: &FocusHandle,
     query: &str,
     model: &Entity<RadarModel>,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     div()
         .id("mr-picker-search")
@@ -671,18 +702,18 @@ fn search_field(
         .track_focus(focus)
         .flex()
         .items_center()
-        .px_2()
-        .py_1()
-        .mb_0p5()
-        .rounded(px(4.0))
-        .bg(theme.colors.background)
+        .px(px(10.0))
+        .py(px(6.0))
+        .mb(px(4.0))
+        .rounded(px(tx::RADIUS_SM))
+        .bg(tx::TOKEN_BG_INPUT)
         .border_1()
-        .border_color(theme.colors.border)
-        .text_size(px(11.0))
+        .border_color(tx::TOKEN_GLASS_BORDER)
+        .text_size(px(12.0))
         .text_color(if query.is_empty() {
-            theme.colors.muted_foreground
+            tx::TOKEN_TEXT_TERTIARY
         } else {
-            theme.colors.foreground
+            tx::TOKEN_TEXT_PRIMARY
         })
         .child(if query.is_empty() {
             "Search members...".to_string()
@@ -723,20 +754,28 @@ fn search_field(
 
 /// TSX "Me" first row (`index.html:2589-2596`): person glyph, "Me",
 /// "Assign to myself" — selects the current user.
-fn me_item(accounts: &Arc<AccountsStore>, model: &Entity<RadarModel>, theme: &Theme) -> AnyElement {
+fn me_item(
+    accounts: &Arc<AccountsStore>,
+    model: &Entity<RadarModel>,
+    _theme: &Theme,
+) -> AnyElement {
     div()
         .id("mr-picker-me")
         .test_support()
         .aria_label("Me - Assign to myself")
         .flex()
         .items_center()
-        .gap_1p5()
-        .px_2()
-        .py_1()
-        .rounded(px(4.0))
+        .gap(px(8.0))
+        .px(px(10.0))
+        .py(px(8.0))
+        .mb(px(2.0))
+        .pb(px(10.0))
+        .rounded(px(tx::RADIUS_SM))
+        .border_b_1()
+        .border_color(tx::TOKEN_GLASS_BORDER)
         .cursor_pointer()
-        .text_color(theme.colors.magenta)
-        .hover(move |style| style.bg(theme.colors.secondary))
+        .text_color(tx::TOKEN_ACCENT_PURPLE)
+        .hover(move |style| style.bg(tx::TOKEN_BG_CARD_HOVER))
         // Glyph stands in for the TSX person SVG; icons/assets are wired
         // in Task 23.
         .child("👤")
@@ -744,14 +783,14 @@ fn me_item(accounts: &Arc<AccountsStore>, model: &Entity<RadarModel>, theme: &Th
             div().flex().flex_col().child(
                 div()
                     .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child("Me"),
             ),
         )
         .child(
             div()
-                .text_size(px(10.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_size(px(9.0))
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child("Assign to myself"),
         )
         .on_click({
@@ -772,7 +811,7 @@ fn member_item(
     member: &PipelineUser,
     accounts: &Arc<AccountsStore>,
     model: &Entity<RadarModel>,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     div()
         .id(SharedString::from(format!(
@@ -783,12 +822,13 @@ fn member_item(
         .aria_label(format!("{} @{}", member.name, member.username))
         .flex()
         .items_center()
-        .gap_1p5()
-        .px_2()
-        .py_1()
-        .rounded(px(4.0))
+        .gap(px(8.0))
+        .px(px(10.0))
+        .py(px(8.0))
+        .rounded(px(tx::RADIUS_SM))
         .cursor_pointer()
-        .hover(move |style| style.bg(theme.colors.secondary))
+        .text_color(tx::TOKEN_TEXT_PRIMARY)
+        .hover(move |style| style.bg(tx::TOKEN_BG_CARD_HOVER))
         .child(mini_avatar(
             if member.name.is_empty() {
                 "?"
@@ -805,15 +845,14 @@ fn member_item(
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.colors.foreground)
+                        .text_color(tx::TOKEN_TEXT_PRIMARY)
                         .truncate()
                         .child(member.name.clone()),
                 )
                 .child(
                     div()
-                        .text_size(px(10.0))
-                        .text_color(theme.colors.muted_foreground)
+                        .text_size(px(9.0))
+                        .text_color(tx::TOKEN_TEXT_TERTIARY)
                         .child(format!("@{}", member.username)),
                 ),
         )
@@ -842,12 +881,12 @@ fn notes_panel_ui(panel: &NotesPanel, model: &Entity<RadarModel>, theme: &Theme)
         .w_full()
         .flex()
         .flex_col()
-        .gap_1()
-        .p_2()
-        .rounded(theme.radius)
-        .bg(theme.colors.popover)
+        .gap(px(6.0))
+        .p(px(8.0))
+        .rounded(px(tx::RADIUS_MD))
+        .bg(tx::TOKEN_BG_ELEVATED)
         .border_1()
-        .border_color(theme.colors.border)
+        .border_color(tx::TOKEN_GLASS_BORDER)
         // TSX: clicking inside the panel must not reach the document-click
         // closer (or the row's open-url).
         .on_click(|_, _, cx| cx.stop_propagation());
@@ -869,14 +908,17 @@ fn notes_panel_ui(panel: &NotesPanel, model: &Entity<RadarModel>, theme: &Theme)
                     ))
                     .flex()
                     .items_center()
-                    .gap_1p5()
-                    .pb_1()
+                    .gap(px(6.0))
+                    .px(px(6.0))
+                    .pt(px(4.0))
+                    .pb(px(8.0))
+                    .mb(px(6.0))
                     .border_b_1()
-                    .border_color(theme.colors.border)
+                    .border_color(tx::TOKEN_GLASS_BORDER)
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.colors.muted_foreground)
-                    .child("💬")
+                    .text_color(tx::TOKEN_TEXT_SECONDARY)
+                    .child(div().text_color(tx::TOKEN_ACCENT_PURPLE).child("💬"))
                     .child(format!(
                         "{} comment{}",
                         notes.len(),
@@ -894,11 +936,11 @@ fn notes_panel_ui(panel: &NotesPanel, model: &Entity<RadarModel>, theme: &Theme)
                             .justify_center()
                             .rounded(px(4.0))
                             .cursor_pointer()
-                            .text_color(theme.colors.muted_foreground)
+                            .text_color(tx::TOKEN_TEXT_TERTIARY)
                             .hover(move |style| {
                                 style
-                                    .bg(theme.colors.red.opacity(0.15))
-                                    .text_color(theme.colors.red)
+                                    .bg(tx::TOKEN_ACCENT_RED.opacity(0.15))
+                                    .text_color(tx::TOKEN_ACCENT_RED)
                             })
                             .child("✕")
                             .on_click({
@@ -935,6 +977,12 @@ fn note_item(index: usize, note: &MrNote, theme: &Theme) -> AnyElement {
         .flex()
         .flex_col()
         .gap_0p5()
+        .p(px(8.0))
+        .mb(px(4.0))
+        .rounded(px(tx::RADIUS_SM))
+        .bg(tx::TOKEN_BG_CARD)
+        .border_1()
+        .border_color(tx::TOKEN_GLASS_BORDER)
         .child(
             div()
                 .flex()
@@ -947,15 +995,16 @@ fn note_item(index: usize, note: &MrNote, theme: &Theme) -> AnyElement {
                 ))
                 .child(
                     div()
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.colors.muted_foreground)
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tx::TOKEN_TEXT_PRIMARY)
                         .child(note.author.name.clone()),
                 )
                 .children(time.map(|age| {
                     div()
-                        .text_size(px(10.0))
-                        .text_color(theme.colors.muted_foreground)
+                        .ml_auto()
+                        .text_size(px(9.0))
+                        .text_color(tx::TOKEN_TEXT_TERTIARY)
                         .child(age)
                 })),
         )
@@ -966,7 +1015,7 @@ fn note_item(index: usize, note: &MrNote, theme: &Theme) -> AnyElement {
 /// TSX note-body transform (index.html:2713-2716): backtick spans become
 /// code chips, newlines become separate lines — no other markdown.
 fn note_body(body: &str, theme: &Theme) -> AnyElement {
-    let mut lines = div().flex().flex_col();
+    let mut lines = div().flex().flex_col().line_height(relative(1.5));
     for line in body.split('\n') {
         let mut row = div().flex().flex_wrap().items_center().gap_0p5();
         for (position, segment) in line.split('`').enumerate() {
@@ -976,17 +1025,17 @@ fn note_body(body: &str, theme: &Theme) -> AnyElement {
             row = row.child(if position % 2 == 1 {
                 // Backtick-delimited code span.
                 div()
-                    .px_1()
+                    .px(px(4.0))
+                    .py(px(1.0))
                     .rounded(px(3.0))
-                    .bg(theme.colors.muted)
+                    .bg(tx::TOKEN_BG_BASE)
                     .font_family(theme.mono_font_family.clone())
                     .text_size(px(10.0))
-                    .text_color(theme.colors.muted_foreground)
                     .child(segment.to_string())
             } else {
                 div()
-                    .text_size(px(11.0))
-                    .text_color(theme.colors.muted_foreground)
+                    .text_size(px(12.0))
+                    .text_color(tx::TOKEN_TEXT_SECONDARY)
                     .child(segment.to_string())
             });
         }
@@ -997,23 +1046,23 @@ fn note_body(body: &str, theme: &Theme) -> AnyElement {
 
 /// Centered status line shared by the panel and the picker (TSX
 /// `.notesPanelLoading` / `.mrDropdownLoading`).
-fn status_line(id: &'static str, text: &'static str, theme: &Theme) -> AnyElement {
+fn status_line(id: &'static str, text: &'static str, _theme: &Theme) -> AnyElement {
     div()
         .id(id)
         .test_support()
         .aria_label(text)
-        .py_1()
+        .py(px(16.0))
         .text_size(px(11.0))
-        .text_color(theme.colors.muted_foreground)
+        .text_color(tx::TOKEN_TEXT_TERTIARY)
         .child(text)
         .into_any_element()
 }
 
 /// TSX `.item-time-badge` with the `getAgeInfo` color tier.
-fn time_badge(mr: &MergeRequest, theme: &Theme) -> Option<AnyElement> {
+fn time_badge(mr: &MergeRequest, _theme: &Theme) -> Option<AnyElement> {
     let age = created_at(mr)?;
     let info = fmt::age_class(age);
-    let (bg, fg) = age_badge_colors(theme, info.badge_class);
+    let (bg, border, fg) = age_badge_colors(info.badge_class);
     Some(
         div()
             .id(SharedString::from(format!("mr-age-{}", mr.id)))
@@ -1024,6 +1073,8 @@ fn time_badge(mr: &MergeRequest, theme: &Theme) -> Option<AnyElement> {
             .rounded(px(6.0))
             .flex_shrink_0()
             .bg(bg)
+            .border_1()
+            .border_color(border)
             .text_size(px(10.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg)
@@ -1033,7 +1084,7 @@ fn time_badge(mr: &MergeRequest, theme: &Theme) -> Option<AnyElement> {
 }
 
 /// TSX title line: "Draft" prefix badge + title (`.item-title`).
-fn title_row(mr: &MergeRequest, theme: &Theme) -> AnyElement {
+fn title_row(mr: &MergeRequest, _theme: &Theme) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -1048,19 +1099,19 @@ fn title_row(mr: &MergeRequest, theme: &Theme) -> AnyElement {
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(4.0))
-                .bg(theme.colors.yellow.opacity(0.15))
+                .bg(tx::TOKEN_ACCENT_ORANGE.opacity(0.15))
                 .border_1()
-                .border_color(theme.colors.yellow.opacity(0.3))
+                .border_color(tx::TOKEN_ACCENT_ORANGE.opacity(0.3))
                 .text_size(px(9.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.yellow)
-                .child("Draft")
+                .text_color(tx::TOKEN_ACCENT_ORANGE)
+                .child("DRAFT")
         }))
         .child(
             div()
                 .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.colors.foreground)
+                .text_color(tx::TOKEN_TEXT_PRIMARY)
                 .truncate()
                 .child(mr.title.clone()),
         )
@@ -1084,7 +1135,7 @@ fn subtitle_row(mr: &MergeRequest, theme: &Theme) -> AnyElement {
         .child(
             div()
                 .text_size(px(11.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_SECONDARY)
                 .truncate()
                 .child(project),
         )
@@ -1093,10 +1144,10 @@ fn subtitle_row(mr: &MergeRequest, theme: &Theme) -> AnyElement {
                 .px(px(6.0))
                 .py(px(2.0))
                 .rounded(px(4.0))
-                .bg(theme.colors.muted)
+                .bg(tx::TOKEN_BG_BASE)
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(10.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_TERTIARY)
                 .child(format!("!{}", mr.iid)),
         )
         .children(mr.has_conflicts.then(|| {
@@ -1107,13 +1158,13 @@ fn subtitle_row(mr: &MergeRequest, theme: &Theme) -> AnyElement {
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(4.0))
-                .bg(theme.colors.red.opacity(0.15))
+                .bg(tx::TOKEN_ACCENT_RED.opacity(0.15))
                 .border_1()
-                .border_color(theme.colors.red.opacity(0.3))
+                .border_color(tx::TOKEN_ACCENT_RED.opacity(0.3))
                 .text_size(px(9.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.red)
-                .child("Conflicts")
+                .text_color(tx::TOKEN_ACCENT_RED)
+                .child("CONFLICTS")
         }))
         .children(approval_badge(mr, theme))
         .into_any_element()
@@ -1141,15 +1192,15 @@ fn approval_badge(mr: &MergeRequest, theme: &Theme) -> Option<AnyElement> {
             .aria_label(progress.clone())
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(4.0))
             .px(px(8.0))
             .py(px(2.0))
-            .rounded(theme.radius)
-            .bg(theme.colors.background)
+            .rounded(px(tx::RADIUS_SM))
+            .bg(tx::TOKEN_BG_CARD)
             .text_size(px(11.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.colors.green)
-            .child("✓")
+            .text_color(tx::TOKEN_ACCENT_GREEN)
+            .child(div().text_size(px(14.0)).child("✓"))
             .child(div().flex().items_center().children(
                 approvers.iter().take(3).enumerate().map(|(ix, approver)| {
                     mini_avatar(&approver.name, &approver.avatar_url, ix > 0)
@@ -1172,19 +1223,19 @@ fn branch_row(mr: &MergeRequest, theme: &Theme) -> AnyElement {
         .child(branch_tag(
             SharedString::from(format!("mr-branch-source-{}", mr.id)),
             &mr.source_branch,
-            theme.colors.blue,
+            tx::TOKEN_ACCENT_BLUE,
             theme,
         ))
         .child(
             div()
                 .text_size(px(10.0))
-                .text_color(theme.colors.muted_foreground)
+                .text_color(tx::TOKEN_TEXT_MUTED)
                 .child("→"),
         )
         .child(branch_tag(
             SharedString::from(format!("mr-branch-target-{}", mr.id)),
             &mr.target_branch,
-            theme.colors.green,
+            tx::TOKEN_ACCENT_GREEN,
             theme,
         ))
         .into_any_element()
@@ -1255,7 +1306,7 @@ fn people_group(
                 div()
                     .text_size(px(9.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.colors.muted_foreground)
+                    .text_color(tx::TOKEN_TEXT_MUTED)
                     .child(label.to_uppercase()),
             )
             .child(
@@ -1293,18 +1344,18 @@ fn mini_avatar(name: &str, avatar_url: &str, overlap: bool) -> impl IntoElement 
 }
 
 /// TSX `AvatarOverflow`: the "+N" chip reusing the mini placeholder look.
-fn overflow_chip(count: usize, theme: &Theme) -> impl IntoElement {
+fn overflow_chip(count: usize, _theme: &Theme) -> impl IntoElement {
     div()
         .size(px(20.0))
         .ml(px(-6.0))
         .rounded_full()
         .border_2()
-        .border_color(theme.colors.background)
-        .bg(theme.colors.blue.opacity(0.85))
+        .border_color(tx::TOKEN_BG_CARD)
+        .bg(tx::gradient_blue())
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(10.0))
+        .text_size(px(8.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(gpui_kit::white())
         .child(format!("+{count}"))
@@ -1366,15 +1417,15 @@ fn member_action_button(
     done: bool,
     accounts: &Arc<AccountsStore>,
     model: &Entity<RadarModel>,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     // The done flash pins green; otherwise purple-on-hover (TSX
     // `DONE_STYLE` inline override wins over the hover rule in the TS too —
     // it re-renders the button with inline green styling).
     let (border, fg) = if done {
-        (theme.colors.green, theme.colors.green)
+        (tx::TOKEN_ACCENT_GREEN, tx::TOKEN_ACCENT_GREEN)
     } else {
-        (theme.colors.border, theme.colors.muted_foreground)
+        (tx::TOKEN_GLASS_BORDER, tx::TOKEN_TEXT_SECONDARY)
     };
     let label = action.label();
     div()
@@ -1393,7 +1444,7 @@ fn member_action_button(
         .py(px(4.0))
         .rounded(px(6.0))
         .border_1()
-        .border_dashed()
+        .when(!done, |el| el.border_dashed())
         .border_color(border)
         .text_size(px(10.0))
         .font_weight(FontWeight::MEDIUM)
@@ -1403,9 +1454,9 @@ fn member_action_button(
                 style
             } else {
                 style
-                    .bg(theme.colors.magenta.opacity(0.1))
-                    .border_color(theme.colors.magenta)
-                    .text_color(theme.colors.magenta)
+                    .bg(tx::TOKEN_ACCENT_PURPLE.opacity(0.1))
+                    .border_color(tx::TOKEN_ACCENT_PURPLE)
+                    .text_color(tx::TOKEN_ACCENT_PURPLE)
             }
         })
         // TSX `DoneContent`: check glyph + " Done"; else the "+ …" label.
@@ -1435,27 +1486,70 @@ fn created_at(mr: &MergeRequest) -> Option<jiff::Timestamp> {
     mr.created_at.parse().ok()
 }
 
-/// Age accent bar hue per `getAgeInfo` item class (`MergeRequestRow.module.css`
-/// gradients). Orange has no base token — the alert tier shares yellow with
-/// warning (approximation noted in the task report).
-fn age_bar_color(theme: &Theme, item_class: &str) -> Option<Hsla> {
+/// Age-accent bar gradient per `getAgeInfo` item class
+/// (`MergeRequestRow.module.css` `.age*`). `.ageCritical`'s pulse animation
+/// is CSS-only.
+fn age_bar_color(item_class: &str) -> Option<Background> {
     match item_class {
-        "mr-age-fresh" => Some(theme.colors.green),
-        "mr-age-warning" | "mr-age-alert" => Some(theme.colors.yellow),
-        "mr-age-danger" | "mr-age-critical" => Some(theme.colors.red),
+        "mr-age-fresh" => Some(tx::gradient_vertical(
+            tx::TOKEN_ACCENT_GREEN,
+            tx::GRADIENT_GREEN_END,
+        )),
+        "mr-age-warning" => Some(tx::gradient_vertical(
+            tx::TOKEN_ACCENT_ORANGE,
+            tx::GRADIENT_ORANGE_END,
+        )),
+        "mr-age-alert" => Some(tx::gradient_vertical(
+            tx::ALERT_ORANGE,
+            tx::ALERT_ORANGE_DARK,
+        )),
+        "mr-age-danger" => Some(tx::gradient_vertical(
+            tx::TOKEN_ACCENT_RED,
+            tx::GRADIENT_RED_END,
+        )),
+        "mr-age-critical" => Some(tx::gradient_vertical(
+            tx::TOKEN_ACCENT_RED,
+            tx::CRITICAL_RED_DARK,
+        )),
         _ => None,
     }
 }
 
-/// Time-badge (bg, text) per `getAgeInfo` badge class; critical keeps the
-/// lighter red text of `.badgeCritical` (`#f87171` ≈ `red_light`).
-fn age_badge_colors(theme: &Theme, badge_class: &str) -> (Hsla, Hsla) {
+/// Time-badge (bg, border, text) per `getAgeInfo` badge class
+/// (`MergeRequestRow.module.css` `.badge*`); `.badgeCritical` keeps the
+/// lighter `#f87171` text. `.badgePulse` animation is CSS-only.
+fn age_badge_colors(badge_class: &str) -> (Hsla, Hsla, Hsla) {
     match badge_class {
-        "fresh" => (theme.colors.green.opacity(0.15), theme.colors.green),
-        "warning" | "alert" => (theme.colors.yellow.opacity(0.15), theme.colors.yellow),
-        "danger" => (theme.colors.red.opacity(0.15), theme.colors.red),
-        "critical" => (theme.colors.red.opacity(0.2), theme.colors.red_light),
-        _ => (theme.colors.muted, theme.colors.muted_foreground),
+        "fresh" => (
+            tx::TOKEN_ACCENT_GREEN.opacity(0.15),
+            tx::TOKEN_ACCENT_GREEN.opacity(0.3),
+            tx::TOKEN_ACCENT_GREEN,
+        ),
+        "warning" => (
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.15),
+            tx::TOKEN_ACCENT_ORANGE.opacity(0.3),
+            tx::TOKEN_ACCENT_ORANGE,
+        ),
+        "alert" => (
+            tx::ALERT_ORANGE.opacity(0.15),
+            tx::ALERT_ORANGE.opacity(0.3),
+            tx::ALERT_ORANGE,
+        ),
+        "danger" => (
+            tx::TOKEN_ACCENT_RED.opacity(0.15),
+            tx::TOKEN_ACCENT_RED.opacity(0.3),
+            tx::TOKEN_ACCENT_RED,
+        ),
+        "critical" => (
+            tx::TOKEN_ACCENT_RED.opacity(0.2),
+            tx::TOKEN_ACCENT_RED.opacity(0.4),
+            tx::CRITICAL_RED_LIGHT,
+        ),
+        _ => (
+            tx::TOKEN_BG_CARD,
+            tx::TOKEN_GLASS_BORDER,
+            tx::TOKEN_TEXT_SECONDARY,
+        ),
     }
 }
 
@@ -1680,7 +1774,7 @@ mod tests {
         // Tall enough that the lower sections' rows are on screen — clicks
         // require visibility (find works for offscreen elements, not clicks).
         cx.open_window(
-            gpui_kit::size(gpui_kit::px(420.0), gpui_kit::px(900.0)),
+            gpui_kit::size(gpui_kit::px(420.0), gpui_kit::px(1200.0)),
             move |_, cx| {
                 let host = MrsHost {
                     model: model.clone(),
