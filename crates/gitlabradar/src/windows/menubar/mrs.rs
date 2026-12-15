@@ -2015,6 +2015,10 @@ mod tests {
             model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);
         });
         let window = open_host(cx, &model, &config, &accounts);
+        // The fetch results cross back from the dedicated tokio runtime (real
+        // I/O) — allow parking so the test scheduler tolerates the
+        // foreign-thread wake instead of flagging it as non-determinism.
+        cx.executor().allow_parking();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click(element_id("mr-notes-101"), cx);
@@ -2119,6 +2123,10 @@ mod tests {
             model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);
         });
         let window = open_host(cx, &model, &config, &accounts);
+        // The fetch results cross back from the dedicated tokio runtime (real
+        // I/O) — allow parking so the test scheduler tolerates the
+        // foreign-thread wake instead of flagging it as non-determinism.
+        cx.executor().allow_parking();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click(element_id("mr-assign-me-105"), cx);
@@ -2210,6 +2218,10 @@ mod tests {
             model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);
         });
         let window = open_host(cx, &model, &config, &accounts);
+        // The fetch results cross back from the dedicated tokio runtime (real
+        // I/O) — allow parking so the test scheduler tolerates the
+        // foreign-thread wake instead of flagging it as non-determinism.
+        cx.executor().allow_parking();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             // The AddReviewer arm: open from the assignee MR, pick a real
@@ -2269,6 +2281,10 @@ mod tests {
             model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);
         });
         let window = open_host(cx, &model, &config, &accounts);
+        // The fetch results cross back from the dedicated tokio runtime (real
+        // I/O) — allow parking so the test scheduler tolerates the
+        // foreign-thread wake instead of flagging it as non-determinism.
+        cx.executor().allow_parking();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click(element_id("mr-assign-me-105"), cx);
@@ -2331,6 +2347,10 @@ mod tests {
             model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);
         });
         let window = open_host(cx, &model, &config, &accounts);
+        // The fetch results cross back from the dedicated tokio runtime (real
+        // I/O) — allow parking so the test scheduler tolerates the
+        // foreign-thread wake instead of flagging it as non-determinism.
+        cx.executor().allow_parking();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click(element_id("mr-assign-me-105"), cx);
