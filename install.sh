@@ -41,6 +41,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# Refuse the live path by accident: an unattended `./install.sh` must never
+# stop, remove and replace an installed app on a maybe-typoed command.
+if [ -z "$LOCAL_DMG" ] && [ "$DRY_RUN" -eq 0 ] && [ -z "$PINNED_VERSION" ]; then
+  echo "Error: no mode given — pass a version (1.2.3), --local <dmg>, or --dry-run (see --help)." >&2
+  exit 1
+fi
+
 if [ -n "$LOCAL_DMG" ]; then
   [ -f "$LOCAL_DMG" ] || { echo "Error: no such file: $LOCAL_DMG" >&2; exit 1; }
   SRC_DMG="$LOCAL_DMG"
@@ -87,20 +94,38 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 mkdir -p "$INSTALL_DIR"
+
+# Mount and validate the DMG BEFORE stopping or removing anything: a corrupt
+# download must never leave the machine with no app installed. The cleanup
+# trap detaches even on a mid-script failure.
+echo "==> Mounting ${SRC_DMG}..."
+MOUNT_DIR=$(mktemp -d)
+cleanup() {
+  hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1 || true
+  rmdir "$MOUNT_DIR" 2>/dev/null || true
+}
+trap cleanup EXIT
+hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT_DIR" "$SRC_DMG"
+if [ ! -d "${MOUNT_DIR}/${APP_NAME}.app" ]; then
+  echo "Error: ${SRC_DMG} does not contain ${APP_NAME}.app — nothing was changed." >&2
+  exit 1
+fi
+
 if [ -d "$APP_PATH" ]; then
   echo "==> Stopping ${APP_NAME}..."
+  # Both executables across history: the Electron app's process was
+  # "GitLabRadar"; the Rust bundle's CFBundleExecutable makes it lowercase.
   killall "$APP_NAME" 2>/dev/null || true
+  killall gitlabradar 2>/dev/null || true
   sleep 1
   echo "==> Removing previous version..."
   rm -rf "$APP_PATH"
 fi
 
 echo "==> Installing to ${INSTALL_DIR}..."
-MOUNT_DIR=$(mktemp -d)
-hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT_DIR" "$SRC_DMG"
 cp -R "${MOUNT_DIR}/${APP_NAME}.app" "$INSTALL_DIR/"
-hdiutil detach "$MOUNT_DIR" >/dev/null
-rmdir "$MOUNT_DIR"
+cleanup
+trap - EXIT
 [ -n "$LOCAL_DMG" ] || rm -f "$SRC_DMG"
 
 # Ad-hoc-signed build: clear the quarantine bit so Gatekeeper lets it run.
