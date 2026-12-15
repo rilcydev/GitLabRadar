@@ -11,7 +11,12 @@ tray-icon = { workspace = true }
 dirs = { workspace = true }
 async-channel = { workspace = true }
 image = { workspace = true }
-
+# Task 22 update check (state.rs): 10 s-timeout client per the TS axios
+# config (updateChecker.ts `fetchLatestRelease`).
+reqwest = { workspace = true }
+# Task 22 login item (autolaunch.rs): AppleScript login item, the Electron
+# `setLoginItemSettings({ openAtLogin, openAsHidden })` equivalent.
+auto-launch = { workspace = true }
 
 # Status-item anchor + native panel show/hide (orderOut without destroy).
 # Versions track gpui's objc2 stack (see Cargo.lock) so the graph keeps a
@@ -26,6 +31,9 @@ objc2-app-kit = { version = "0.3.2", features = [
 ] }
 objc2-foundation = { version = "0.3.2", features = ["NSGeometry"] }
 raw-window-handle = "0.6"
+# Task 22 native notifications (notify.rs). macOS-only crate (objc2 backend);
+# the sink trait keeps the rest of the app testable headlessly.
+mac-notification-sys = { workspace = true }
 
 # Task 17 fix: the model's one-off GitLab calls (notes panel, member
 # picker, assign/reviewer writes) run on a dedicated tokio runtime —

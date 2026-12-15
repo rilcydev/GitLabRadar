@@ -6,10 +6,10 @@
 //! Controls and copy, in TSX render order, plus the two brief-only rows the
 //! TSX port dropped (theme select, "Check for updates" row — both backed by
 //! config/model state that already exists):
-//! - Application: "Launch at startup" toggle → `launchAtStartup`. Task 22
-//!   connects the macOS login item (TS `setAutoLaunch`); the config flag is
-//!   the persisted source of truth it will read, so the page writes config
-//!   only.
+//! - Application: "Launch at startup" toggle → `launchAtStartup` AND the
+//!   macOS login item (TS `setAutoLaunch`): the OS write happens first, the
+//!   config flag is kept in sync only on success, and a failure surfaces
+//!   inline (the TS Electron call was infallible; `osascript` is not).
 //! - Appearance (brief-added): theme select System/Light/Dark → `theme`,
 //!   re-applied live through [`crate::windows::apply_theme`].
 //! - View mode: "Interface mode" select (Developer/Product Owner) →
@@ -22,10 +22,10 @@
 //!   `showUnassignedMRs`/`showCommentedMRs`.
 //! - Notifications: "New assigned MRs", "Failed pipelines", "MR approved"
 //!   toggles → `notifications` (the TSX port shows exactly these three),
-//!   the "Send a test notification" button (RadarModel stub — Task 22 wires
-//!   the real send) and the brief-added "Check for updates" row (RadarModel
-//!   stub — Task 22 wires the real check and fills `update_info`, which the
-//!   notice line renders).
+//!   the "Send a test notification" button (RadarModel → the notification
+//!   sink, Task 22) and the brief-added "Check for updates" row (RadarModel
+//!   runs the real check and fills `update_status`, which the notice line
+//!   renders: "Up to date" / "Update available: v…").
 //!
 //! TSX keeps mirrored `useState` copies of every config value because the
 //! Electron IPC round-trips; here the store IS the state — controls write
@@ -33,7 +33,7 @@
 
 use std::sync::Arc;
 
-use crate::state::RadarModel;
+use crate::state::{RadarModel, UpdateStatus};
 use crate::windows::apply_theme;
 use crate::windows::prefs::{form_group, page_header, section_title};
 use gitlabradar_core::models::{NotificationConfig, Theme as CoreTheme, ViewMode};
@@ -44,7 +44,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{IndexPath, Theme};
 use gpui_kit::{
     div, px, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window,
+    ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _, WeakEntity, Window,
 };
 
 /// Select option tables — exact TSX `<option>` pairs (value, label).
@@ -136,6 +136,12 @@ fn option_ix<const N: usize>(options: &[(&str, &str); N], value: &str) -> usize 
 /// The General page entity.
 pub struct GeneralPageView {
     config: Arc<ConfigStore>,
+    /// Launch-at-login backend (TS `setAutoLaunch`'s login-item write; a
+    /// stub in tests — the real one runs `osascript`).
+    login: Arc<dyn crate::autolaunch::LoginItem>,
+    /// The last failed launch-at-login toggle, surfaced inline (Task 22:
+    /// errors are not silent). Cleared by the next successful toggle.
+    launch_error: Option<String>,
     /// Command surface: cadence restarts, test notification, update check.
     model: Entity<RadarModel>,
     /// The four selects hold their own open/selection state; confirmed
@@ -152,6 +158,7 @@ pub struct GeneralPageView {
 impl GeneralPageView {
     pub(crate) fn new(
         config: Arc<ConfigStore>,
+        login: Arc<dyn crate::autolaunch::LoginItem>,
         model: Entity<RadarModel>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -232,6 +239,8 @@ impl GeneralPageView {
 
         Self {
             config,
+            login,
+            launch_error: None,
             model,
             theme_select,
             view_mode_select,
@@ -244,10 +253,18 @@ impl GeneralPageView {
     // ---- write-through handlers (TSX handle…Change) --------------------
 
     fn set_launch_at_startup(&mut self, checked: bool, cx: &mut Context<Self>) {
-        // Task 22 connects the macOS login item (TS `setAutoLaunch`); the
-        // config flag is the persisted source of truth it will read.
-        self.config
-            .update(|config| config.launch_at_startup = checked);
+        // TS `setAutoLaunch`: OS write first, then persist. Here the OS
+        // write can fail (osascript), so the config flag — the switch's
+        // source of truth — only moves on success and the failure surfaces
+        // inline instead of silently doing nothing.
+        match self.login.set_enabled(checked) {
+            Ok(()) => {
+                self.launch_error = None;
+                self.config
+                    .update(|config| config.launch_at_startup = checked);
+            }
+            Err(err) => self.launch_error = Some(err.to_string()),
+        }
         cx.notify();
     }
 
@@ -310,7 +327,7 @@ impl GeneralPageView {
 
     fn request_update_check(&self, cx: &mut Context<Self>) {
         self.model
-            .update(cx, |model, _| model.request_update_check());
+            .update(cx, |model, cx| model.request_update_check(cx));
         cx.notify();
     }
 
@@ -398,10 +415,18 @@ impl Render for GeneralPageView {
         let page = cx.entity().downgrade();
         let config = self.config.get();
         let launch_at_startup = config.launch_at_startup;
+        let launch_error = self.launch_error.clone();
         let show_unassigned_mrs = config.show_unassigned_mrs;
         let show_commented_mrs = config.show_commented_mrs;
         let notifications = config.notifications.clone();
-        let update_info = self.model.read(cx).update_info().cloned();
+        let update_status = self.model.read(cx).update_status().clone();
+        // The notice line (Task 22): the check button's rendered result —
+        // nothing before the first check, then up-to-date or the release.
+        let update_notice = match &update_status {
+            UpdateStatus::Idle => None,
+            UpdateStatus::UpToDate => Some("Up to date".to_owned()),
+            UpdateStatus::Available(info) => Some(format!("Update available: v{}", info.version)),
+        };
 
         let card = |children: Vec<gpui_kit::AnyElement>| {
             div()
@@ -426,15 +451,33 @@ impl Render for GeneralPageView {
             ))
             // ---- Application -------------------------------------------
             .child(section_title("Application", theme))
-            .child(card(vec![Self::toggle_row(
-                "Launch at startup",
-                "Open GitLabRadar automatically when macOS starts",
-                launch_at_startup,
-                "toggle-launch-at-startup",
-                theme,
-                &page,
-                |page, checked, cx| page.set_launch_at_startup(checked, cx),
-            )]))
+            .child(card({
+                let mut rows = vec![Self::toggle_row(
+                    "Launch at startup",
+                    "Open GitLabRadar automatically when macOS starts",
+                    launch_at_startup,
+                    "toggle-launch-at-startup",
+                    theme,
+                    &page,
+                    |page, checked, cx| page.set_launch_at_startup(checked, cx),
+                )];
+                if let Some(error) = launch_error {
+                    // Inline failure surfacing (Task 22): the toggle kept
+                    // its previous position, the reason shows under it.
+                    rows.push(
+                        div()
+                            .id("launch-at-startup-error")
+                            .test_support()
+                            .px_3()
+                            .pb_2()
+                            .text_size(px(11.0))
+                            .text_color(theme.colors.red)
+                            .child(format!("Could not update the login item: {error}"))
+                            .into_any_element(),
+                    );
+                }
+                rows
+            }))
             // ---- Appearance (brief-added; TS config supports it) -------
             .child(section_title("Appearance", theme))
             .child(form_group(
@@ -589,15 +632,16 @@ impl Render for GeneralPageView {
                         )
                         .into_any_element()
                 },
-                update_info
-                    .map(|info| {
+                update_notice
+                    .map(|text| {
                         div()
                             .id("update-notice")
+                            .test_support()
                             .px_3()
                             .pb_2()
                             .text_size(px(12.0))
                             .text_color(theme.colors.muted_foreground)
-                            .child(format!("Update available: v{}", info.version))
+                            .child(text)
                             .into_any_element()
                     })
                     .unwrap_or_else(|| div().into_any_element()),
@@ -649,6 +693,42 @@ mod tests {
         gpui_kit::ElementId::Name(SharedString::from(id))
     }
 
+    /// In-memory login-item backend; `fail` makes `set_enabled` fail so the
+    /// inline-error path is reachable headlessly.
+    struct StubLoginItem {
+        fail: std::sync::atomic::AtomicBool,
+        state: std::sync::Mutex<bool>,
+    }
+
+    impl StubLoginItem {
+        fn new() -> Self {
+            Self {
+                fail: std::sync::atomic::AtomicBool::new(false),
+                state: std::sync::Mutex::new(false),
+            }
+        }
+
+        fn state(&self) -> bool {
+            *self.state.lock().unwrap()
+        }
+    }
+
+    impl crate::autolaunch::LoginItem for StubLoginItem {
+        fn set_enabled(&self, enabled: bool) -> Result<(), crate::autolaunch::LoginItemError> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(crate::autolaunch::LoginItemError(
+                    "osascript exited 1 (stub)".into(),
+                ));
+            }
+            *self.state.lock().unwrap() = enabled;
+            Ok(())
+        }
+
+        fn is_enabled(&self) -> Result<bool, crate::autolaunch::LoginItemError> {
+            Ok(self.state())
+        }
+    }
+
     fn open(
         cx: &mut TestAppContext,
         name: &str,
@@ -656,6 +736,7 @@ mod tests {
         WindowHandle<GeneralHost>,
         std::path::PathBuf,
         Entity<RadarModel>,
+        Arc<StubLoginItem>,
     ) {
         cx.update(gpui_kit::init);
         let dir = data_dir(name);
@@ -667,26 +748,28 @@ mod tests {
         let handle =
             gitlabradar_core::polling::spawn_with(Arc::clone(&accounts), Arc::clone(&config));
         let model = cx.new(|_| RadarModel::seeded(handle));
+        let login = Arc::new(StubLoginItem::new());
         let window = {
             let config = Arc::clone(&config);
             let model = model.clone();
+            let login = Arc::clone(&login);
             cx.open_window(gpui_kit::size(gpui_kit::px(700.0), gpui_kit::px(2200.0)), {
                 move |window, cx| {
                     let host = GeneralHost {
-                        page: cx.new(|cx| GeneralPageView::new(config, model, window, cx)),
+                        page: cx.new(|cx| GeneralPageView::new(config, login, model, window, cx)),
                     };
                     cx.observe(&host.page, |_, _, cx| cx.notify()).detach();
                     host
                 }
             })
         };
-        (window, dir, model)
+        (window, dir, model, login)
     }
 
     /// The brief's Step 1 list: General toggles persist to the config store.
     #[gpui_kit::test]
     fn toggles_persist_to_config_store(cx: &mut TestAppContext) {
-        let (window, dir, _model) = open(cx, "toggles");
+        let (window, dir, _model, _login) = open(cx, "toggles");
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click(element_id("toggle-launch-at-startup"), cx);
@@ -714,7 +797,7 @@ mod tests {
     /// model's restart counter — a `PollingHandle` cannot be spied on).
     #[gpui_kit::test]
     fn interval_change_persists_and_restarts_polling(cx: &mut TestAppContext) {
-        let (window, dir, model) = open(cx, "interval");
+        let (window, dir, model, _login) = open(cx, "interval");
         cx.update_window(window.into(), |root, _window, cx| {
             let page = root
                 .downcast::<GeneralHost>()
@@ -743,7 +826,7 @@ mod tests {
     /// page's applied-theme flag, the brief's "observe or flag").
     #[gpui_kit::test]
     fn theme_change_persists_and_reapplies(cx: &mut TestAppContext) {
-        let (window, dir, _model) = open(cx, "theme");
+        let (window, dir, _model, _login) = open(cx, "theme");
         cx.update_window(window.into(), |root, _window, cx| {
             let page = root
                 .downcast::<GeneralHost>()
@@ -775,7 +858,7 @@ mod tests {
     /// titles, option labels (spot checks), and the action buttons.
     #[gpui_kit::test]
     fn renders_tsx_copy(cx: &mut TestAppContext) {
-        let (window, _dir, _model) = open(cx, "copy");
+        let (window, _dir, _model, _login) = open(cx, "copy");
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(
@@ -797,7 +880,7 @@ mod tests {
     /// the stubs; the counters observe the dispatch).
     #[gpui_kit::test]
     fn stub_buttons_dispatch_through_model(cx: &mut TestAppContext) {
-        let (window, _dir, model) = open(cx, "stubs");
+        let (window, _dir, model, _login) = open(cx, "stubs");
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click(element_id("send-test-notification-btn"), cx);
@@ -812,5 +895,152 @@ mod tests {
             model.update(cx, |model, _| model.update_check_requests()),
             1
         );
+    }
+
+    /// Launch-at-login: a successful toggle writes the login item AND
+    /// persists the config flag; a failed one surfaces the error inline and
+    /// leaves the config (the switch's source of truth) untouched.
+    #[gpui_kit::test]
+    fn launch_at_startup_writes_login_item_and_surfaces_failures(cx: &mut TestAppContext) {
+        let (window, dir, _model, login) = open(cx, "launch");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // Success path: OS write lands, config persists.
+            window.click(element_id("toggle-launch-at-startup"), cx);
+            window.render_frame(cx);
+        })
+        .expect("window alive");
+        assert!(login.state(), "stub login item enabled");
+        let reloaded = ConfigStore::load(&dir).expect("reload");
+        assert!(reloaded.get().launch_at_startup);
+
+        // Failure path: OS write fails → inline error, config untouched.
+        login.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(element_id("toggle-launch-at-startup"), cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(element_id("launch-at-startup-error"))
+                    .is_some(),
+                "the failure must surface inline"
+            );
+        })
+        .expect("window alive");
+        let reloaded = ConfigStore::load(&dir).expect("reload");
+        assert!(
+            reloaded.get().launch_at_startup,
+            "failed toggle must not flip the flag"
+        );
+        assert!(
+            login.state(),
+            "failed toggle must not flip the login item either"
+        );
+    }
+
+    /// The check-for-updates button renders its result: a newer fixture
+    /// release → "Update available: v…" notice; an older one → "Up to date".
+    #[gpui_kit::test]
+    fn check_for_updates_button_renders_result(cx: &mut TestAppContext) {
+        let (window, _dir, model, _login) = open(cx, "updates");
+        // Idle: no notice line at all.
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(element_id("update-notice")).is_none());
+        })
+        .expect("window alive");
+
+        // Newer fixture release → the notice line appears with the version.
+        model.update(cx, |model, _| {
+            model.set_update_fetcher(Arc::new(|| {
+                Box::pin(async {
+                    Some(gitlabradar_core::update::GitHubRelease {
+                        tag_name: Some("v0.3.0".into()),
+                        html_url: Some(
+                            "https://github.com/rilcydev/GitLabRadar/releases/tag/v0.3.0".into(),
+                        ),
+                    })
+                })
+            }));
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(element_id("check-updates-btn"), cx);
+        })
+        .expect("window alive");
+        // The fetch runs on the tokio runtime, not the GPUI executor —
+        // poll until the result landed (the tests/state.rs pattern).
+        for _ in 0..500 {
+            // Sleep first (see tests/state.rs `wait_until`): let the tokio
+            // fetch buffer its result before the receiver task can park.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+            let done = model.update(cx, |model, _| model.update_status() != &UpdateStatus::Idle);
+            if done {
+                break;
+            }
+        }
+        cx.update_window(window.into(), |root, window, cx| {
+            window.render_frame(cx);
+            let model = root
+                .downcast::<GeneralHost>()
+                .expect("GeneralHost root")
+                .read(cx)
+                .page
+                .read(cx)
+                .model
+                .read(cx)
+                .update_status()
+                .clone();
+            assert!(
+                matches!(
+                    &model,
+                    UpdateStatus::Available(info) if info.version == "0.3.0"
+                ),
+                "the fetched release must land on the model"
+            );
+            assert!(window.try_find(element_id("update-notice")).is_some());
+        })
+        .expect("window alive");
+
+        // Older fixture release → the line flips to up-to-date.
+        model.update(cx, |model, _| {
+            model.set_update_fetcher(Arc::new(|| {
+                Box::pin(async {
+                    Some(gitlabradar_core::update::GitHubRelease {
+                        tag_name: Some("v0.0.1".into()),
+                        html_url: None,
+                    })
+                })
+            }));
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(element_id("check-updates-btn"), cx);
+        })
+        .expect("window alive");
+        for _ in 0..500 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+            let done = model.update(cx, |model, _| {
+                model.update_status() == &UpdateStatus::UpToDate
+            });
+            if done {
+                break;
+            }
+        }
+        cx.update_window(window.into(), |root, window, cx| {
+            window.render_frame(cx);
+            let status = root
+                .downcast::<GeneralHost>()
+                .expect("GeneralHost root")
+                .read(cx)
+                .page
+                .read(cx)
+                .model
+                .read(cx)
+                .update_status()
+                .clone();
+            assert_eq!(status, UpdateStatus::UpToDate);
+        })
+        .expect("window alive");
     }
 }

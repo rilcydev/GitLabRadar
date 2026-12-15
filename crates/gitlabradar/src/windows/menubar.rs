@@ -311,10 +311,13 @@ impl MenubarView {
     }
 
     /// Shows and re-anchors the panel under the status item, then takes key
-    /// focus so Esc reaches the [`HideMenubar`] binding.
+    /// focus so Esc reaches the [`HideMenubar`] binding. Also the TS
+    /// popup-open update-check hook (`getAvailableUpdate` on open; the model
+    /// throttles to TS `CHECK_THROTTLE`, 10 min).
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visible = true;
         window.focus(&self.focus, cx);
+        self.model.update(cx, |model, cx| model.on_popup_show(cx));
 
         #[cfg(target_os = "macos")]
         if let Some(ns_window) = native::ns_window(window) {

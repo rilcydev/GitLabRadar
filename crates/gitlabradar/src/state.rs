@@ -4,16 +4,24 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gitlabradar_core::gitlab::GitLabClient;
-use gitlabradar_core::models::{MergeRequest, MrNote, PipelineUser, Release, UpdateInfo};
+use gitlabradar_core::models::{
+    MergeRequest, MrNote, NotificationConfig, PipelineUser, Release, UpdateInfo,
+};
 use gitlabradar_core::notifications::RadarEvent;
 use gitlabradar_core::polling::{calculate_status, PollingHandle, RadarSnapshot, UntagSnapshot};
 use gitlabradar_core::store::{AccountsStore, ConfigStore};
+use gitlabradar_core::update::{check_for_update, fetch_latest_release, GitHubRelease};
 use gpui_kit::{Context, Entity, FocusHandle, Global, Window};
 
+use crate::autolaunch::LoginItem;
+use crate::notify;
+use crate::notify::{Notice, NotificationSink, OsSink};
 use crate::single_instance::PrimaryInstance;
 
 /// Long-lived app state shared by every UI mount (tray, menubar, windows).
@@ -31,10 +39,13 @@ pub struct AppState {
 
 impl Global for AppState {}
 
-/// Stores shared between the app shell and the polling engine.
+/// Stores shared between the app shell and the polling engine. `login` is
+/// the OS login-item backend (Task 22; swap for a stub in tests).
 pub struct AppStores {
     pub config: Arc<ConfigStore>,
     pub accounts: Arc<AccountsStore>,
+    /// Launch-at-login backend (TS `setAutoLaunch`; Task 22).
+    pub login: Arc<dyn LoginItem>,
 }
 
 /// GPUI entity mirroring the polling engine's published snapshots.
@@ -44,7 +55,17 @@ pub struct AppStores {
 pub struct RadarModel {
     snapshot: Arc<RadarSnapshot>,
     untag: Arc<UntagSnapshot>,
-    update_info: Option<UpdateInfo>,
+    /// Result of the last update check (Task 22): idle before the first
+    /// check, then up-to-date or the newer release's info.
+    update_status: UpdateStatus,
+    /// When the last update check was dispatched — the popup-open throttle
+    /// (TS `CHECK_THROTTLE`) compares against this.
+    last_update_check: Option<Instant>,
+    /// Where gated notifications go (production: macOS; tests: a stub).
+    sink: Arc<dyn NotificationSink>,
+    /// Where update checks fetch the latest release (production: GitHub;
+    /// tests: fixtures).
+    update_fetch: UpdateFetch,
     polling: PollingHandle,
     /// Observability for headless UI tests: how many times
     /// [`RadarModel::refresh_now`] was called through this model. The
@@ -211,24 +232,83 @@ pub struct PoCache {
     pub loading: HashSet<i64>,
 }
 
+/// Update-check cadence (TS `SIX_HOURS` in updateChecker.ts).
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Popup-open re-check throttle (TS `CHECK_THROTTLE` in updateChecker.ts:
+/// opening the popup gives a near-live answer without hammering GitHub's
+/// unauthenticated rate limit).
+const UPDATE_CHECK_THROTTLE: Duration = Duration::from_secs(10 * 60);
+
+/// Update-check HTTP client: 10 s total timeout — the TS axios config
+/// (`updateChecker.ts` `timeout: 10000`; the Task 12 review carried note).
+static UPDATE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("update-check HTTP client")
+});
+
+/// One latest-release fetch. Production: GitHub through [`UPDATE_CLIENT`].
+/// Tests inject fixtures, so the loop is verifiable headlessly.
+pub type UpdateFetchFuture = Pin<Box<dyn Future<Output = Option<GitHubRelease>> + Send>>;
+pub type UpdateFetch = Arc<dyn Fn() -> UpdateFetchFuture + Send + Sync>;
+
+/// The version the update check compares against (TS `app.getVersion()`).
+/// `GITLABRADAR_VERSION_OVERRIDE` (test/smoke only — it fakes an older app
+/// version so the real latest release reads as an update) takes precedence.
+pub fn current_version() -> String {
+    std::env::var("GITLABRADAR_VERSION_OVERRIDE")
+        .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned())
+}
+
+/// The last update check's outcome (Task 22): the preferences notice line
+/// renders "Up to date" / "Update available: v…", the tray shows the menu
+/// entry only for [`UpdateStatus::Available`]. Like TS `checkForUpdate`,
+/// a failed fetch collapses to "up to date" — the check never errors out.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum UpdateStatus {
+    /// No check has completed yet — nothing is rendered.
+    #[default]
+    Idle,
+    /// The latest release is not newer than the running version.
+    UpToDate,
+    /// A strictly newer release exists.
+    Available(UpdateInfo),
+}
+
 impl RadarModel {
-    /// Production constructor: seeds from the engine's current state and
-    /// spawns the event pump over the engine's own event stream.
-    pub fn new(polling: PollingHandle, cx: &mut Context<Self>) -> Self {
-        let model = Self::seeded(polling);
-        model.spawn_pump(cx);
+    /// Production constructor: seeds from the engine's current state, spawns
+    /// the event pump over the engine's own event stream (gate → notify) and
+    /// the update-check loop (TS `startUpdateChecks`: one immediate check,
+    /// then every six hours).
+    pub fn new(polling: PollingHandle, config: Arc<ConfigStore>, cx: &mut Context<Self>) -> Self {
+        let mut model = Self::seeded(polling);
+        model.sink = Arc::new(OsSink);
+        model.update_fetch =
+            Arc::new(|| Box::pin(async { fetch_latest_release(&UPDATE_CLIENT).await }));
+        model.spawn_pump(config, cx);
+        model.spawn_update_check(cx);
+        model.spawn_update_timer(cx);
         model
     }
 
     /// Seeds from the engine's current state without spawning the pump.
     ///
     /// Production callers want [`RadarModel::new`]; tests use this to drive
-    /// the pump deterministically over a synthetic channel.
+    /// the pump deterministically over a synthetic channel. The OS-bound
+    /// services are inert by default: [`notify::NullSink`] drops gated
+    /// notifications and the update fetch resolves `None` (up to date)
+    /// instantly — inject real-observable stand-ins via
+    /// [`Self::seeded_with_sink`] / [`Self::set_update_fetcher`].
     pub fn seeded(polling: PollingHandle) -> Self {
         Self {
             snapshot: polling.snapshot(),
             untag: polling.untag_snapshot(),
-            update_info: None,
+            update_status: UpdateStatus::Idle,
+            last_update_check: None,
+            sink: Arc::new(notify::NullSink),
+            update_fetch: Arc::new(|| Box::pin(async { None })),
             polling,
             refresh_requests: Cell::new(0),
             status_recalculations: Cell::new(0),
@@ -837,13 +917,44 @@ impl RadarModel {
 
     /// Pending-release banner data, when an update has been detected.
     pub fn update_info(&self) -> Option<&UpdateInfo> {
-        self.update_info.as_ref()
+        match &self.update_status {
+            UpdateStatus::Available(info) => Some(info),
+            UpdateStatus::Idle | UpdateStatus::UpToDate => None,
+        }
     }
 
-    /// Stores the update-banner data (Task 22's update check fills it).
-    pub fn set_update_info(&mut self, update_info: Option<UpdateInfo>, cx: &mut Context<Self>) {
-        self.update_info = update_info;
+    /// The last update check's outcome (TS `getAvailableUpdate`; the
+    /// preferences notice line renders the [`UpdateStatus::UpToDate`] case
+    /// the banner never shows).
+    pub fn update_status(&self) -> &UpdateStatus {
+        &self.update_status
+    }
+
+    /// Applies a completed update check (the async tail of
+    /// [`Self::spawn_update_check`]); also the test injection point for
+    /// driving the notice line and the tray entry.
+    pub fn apply_update_result(&mut self, info: Option<UpdateInfo>, cx: &mut Context<Self>) {
+        self.update_status = match info {
+            Some(info) => UpdateStatus::Available(info),
+            None => UpdateStatus::UpToDate,
+        };
         cx.notify();
+    }
+
+    /// Re-arms the update fetch (test hook): inject fixture releases so the
+    /// loop is verifiable headlessly. Production keeps the real fetcher
+    /// ([`Self::new`]).
+    pub fn set_update_fetcher(&mut self, fetch: UpdateFetch) {
+        self.update_fetch = fetch;
+    }
+
+    /// Seeds the model with an observable notification sink (test variant of
+    /// [`Self::seeded`]): gated [`Notice`]s land in `sink` instead of
+    /// macOS.
+    pub fn seeded_with_sink(polling: PollingHandle, sink: Arc<dyn NotificationSink>) -> Self {
+        let mut model = Self::seeded(polling);
+        model.sink = sink;
+        model
     }
 
     /// Triggers an immediate poll cycle.
@@ -880,20 +991,68 @@ impl RadarModel {
     }
 
     /// Preferences "Send a test notification" (TS `APP_SEND_TEST_NOTIFICATION`,
-    /// handlers.ts:388). Stub until Task 22 wires the notification service.
+    /// handlers.ts:388). Deliberately NOT gated by the notification config —
+    /// its whole purpose is proving macOS delivers (TS `sendTestNotification`).
     pub fn send_test_notification(&self) {
         self.test_notification_requests
             .set(self.test_notification_requests.get() + 1);
-        eprintln!("gitlabradar: test notification requested (sent in Task 22)");
+        self.sink.dispatch(&Notice::test());
     }
 
-    /// Preferences "Check for updates" (TS `APP_GET_AVAILABLE_UPDATE`,
-    /// handlers.ts:392). Stub until Task 22 wires the update check that
-    /// fills `update_info`.
-    pub fn request_update_check(&self) {
+    /// Preferences "Check for updates" (TS `APP_GET_AVAILABLE_UPDATE`): an
+    /// immediate check; the result renders through
+    /// [`Self::update_status`] (notice line) and [`Self::update_info`]
+    /// (tray entry).
+    pub fn request_update_check(&mut self, cx: &mut Context<Self>) {
         self.update_check_requests
             .set(self.update_check_requests.get() + 1);
-        eprintln!("gitlabradar: update check requested (wired in Task 22)");
+        self.spawn_update_check(cx);
+    }
+
+    /// Popup-open hook (TS: the renderer polls `app.getAvailableUpdate` on
+    /// open): re-checks unless one ran inside [`UPDATE_CHECK_THROTTLE`].
+    pub fn on_popup_show(&mut self, cx: &mut Context<Self>) {
+        let stale = self
+            .last_update_check
+            .is_none_or(|at| at.elapsed() >= UPDATE_CHECK_THROTTLE);
+        if stale {
+            self.spawn_update_check(cx);
+        }
+    }
+
+    /// Dispatches one update check on the tokio runtime (the engine's own
+    /// pattern: reqwest needs a tokio reactor) and applies the result when
+    /// it lands. The fetch comes from [`Self::update_fetch`].
+    fn spawn_update_check(&mut self, cx: &mut Context<Self>) {
+        self.last_update_check = Some(Instant::now());
+        let fetch = Arc::clone(&self.update_fetch);
+        let (tx, rx) = async_channel::bounded(1);
+        GITLAB_RUNTIME.spawn(async move {
+            let info = check_for_update(&current_version(), async move || fetch().await).await;
+            let _ = tx.send(info).await;
+        });
+        cx.spawn(async move |model, cx| {
+            let Ok(info) = rx.recv().await else {
+                return;
+            };
+            let _ = model.update(cx, |model, cx| model.apply_update_result(info, cx));
+        })
+        .detach();
+    }
+
+    /// Background update cadence (TS `startUpdateChecks`' `setInterval`):
+    /// one check every six hours until the entity is gone.
+    fn spawn_update_timer(&self, cx: &Context<Self>) {
+        cx.spawn(async move |model, cx| loop {
+            cx.background_executor().timer(UPDATE_CHECK_INTERVAL).await;
+            let alive = model
+                .update(cx, |model, cx| model.spawn_update_check(cx))
+                .is_ok();
+            if !alive {
+                return;
+            }
+        })
+        .detach();
     }
 
     /// Recomputes the tray status from the current snapshot and dismissed
@@ -974,23 +1133,51 @@ impl RadarModel {
         cx.notify();
     }
 
-    /// Spawns the production pump: one batch → one re-read + notify, until
-    /// the engine's event channel closes (engine stopped or app exiting).
-    fn spawn_pump(&self, cx: &Context<Self>) {
+    /// Spawns the production pump: one batch → one re-read + notification
+    /// gating, until the engine's event channel closes (engine stopped or
+    /// app exiting).
+    fn spawn_pump(&self, config: Arc<ConfigStore>, cx: &Context<Self>) {
         let events = self.polling.events();
         cx.spawn(async move |model, cx| {
-            pump(events, || {
-                model.update(cx, RadarModel::sync_from_engine).is_ok()
+            pump(events, |batch| {
+                model
+                    .update(cx, |model, cx| {
+                        model.consume_events(batch, &config.get().notifications, cx)
+                    })
+                    .is_ok()
             })
             .await;
         })
         .detach();
     }
+
+    /// Per-batch apply step (the production pump's callback): re-read the
+    /// engine's snapshots, then gate every event through the notification
+    /// config and dispatch the survivors to the sink. Public so headless
+    /// tests drive the exact production wiring.
+    pub fn consume_events(
+        &mut self,
+        batch: Vec<RadarEvent>,
+        notifications: &NotificationConfig,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_from_engine(cx);
+        for event in batch {
+            if let Some((title, body)) = notify::gate(&event, notifications) {
+                let notice = Notice {
+                    title: title.to_owned(),
+                    body,
+                    url: notify::event_url(&event).map(str::to_owned),
+                };
+                self.sink.dispatch(&notice);
+            }
+        }
+    }
 }
 
-/// Event-pump loop: waits for one `Vec<RadarEvent>` batch at a time and calls
-/// `on_batch` after each delivered batch (the engine has already published
-/// the matching snapshots by then).
+/// Event-pump loop: waits for one `Vec<RadarEvent>` batch at a time and hands
+/// each delivered batch to `on_batch` (the engine has already published the
+/// matching snapshots by then).
 ///
 /// Returns `true` if the channel closed (engine stopped — normal shutdown)
 /// and `false` if `on_batch` reported the consuming entity gone.
@@ -998,12 +1185,12 @@ impl RadarModel {
 /// Free of GPUI types so it is testable headlessly with a synthetic channel.
 pub async fn pump(
     events: async_channel::Receiver<Vec<RadarEvent>>,
-    mut on_batch: impl FnMut() -> bool,
+    mut on_batch: impl FnMut(Vec<RadarEvent>) -> bool,
 ) -> bool {
     loop {
         match events.recv().await {
-            Ok(_) => {
-                if !on_batch() {
+            Ok(batch) => {
+                if !on_batch(batch) {
                     return false;
                 }
             }

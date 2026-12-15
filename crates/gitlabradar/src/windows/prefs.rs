@@ -113,8 +113,9 @@ impl PrefsWindow {
         let config = state.stores.config.clone();
         let accounts = state.stores.accounts.clone();
         let model = state.model.clone();
+        let login = state.stores.login.clone();
         let task = gpui_kit::open_window(prefs_options(), cx, |window, cx| {
-            cx.new(|cx| PrefsView::new(config, accounts, model, window, cx))
+            cx.new(|cx| PrefsView::new(config, accounts, login, model, window, cx))
         });
         cx.spawn(async move |cx| {
             let Ok((_handle, view)) = task.await else {
@@ -189,6 +190,7 @@ impl PrefsView {
     fn new(
         config: Arc<ConfigStore>,
         accounts: Arc<AccountsStore>,
+        login: Arc<dyn crate::autolaunch::LoginItem>,
         model: Entity<RadarModel>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -207,7 +209,7 @@ impl PrefsView {
             )
         });
         let general_page = cx.new(|cx| {
-            general::GeneralPageView::new(Arc::clone(&config), model.clone(), window, cx)
+            general::GeneralPageView::new(Arc::clone(&config), login, model.clone(), window, cx)
         });
         Self {
             focus,

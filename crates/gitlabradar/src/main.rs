@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gitlabradar::autolaunch;
 use gitlabradar::single_instance::{self, Instance};
 use gitlabradar::state::{AppState, AppStores, RadarModel};
 use gitlabradar::tray::{TrayCallbacks, TrayController, TrayGlobal};
@@ -97,9 +98,13 @@ fn smoke_tray() -> ExitCode {
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
 
-        let model = cx.new(|cx| RadarModel::new(polling, cx));
+        let model = cx.new(|cx| RadarModel::new(polling, Arc::clone(&config), cx));
         cx.set_global(AppState {
-            stores: AppStores { config, accounts },
+            stores: AppStores {
+                config,
+                accounts,
+                login: Arc::new(autolaunch::OsLoginItem),
+            },
             model,
             pings,
         });
@@ -160,15 +165,26 @@ fn run() -> ExitCode {
 
     // App and engine share the store instances (see `polling::spawn_with`).
     let polling = gitlabradar_core::polling::spawn_with(Arc::clone(&accounts), Arc::clone(&config));
+    // TS `setupAutoLaunch`: push the persisted flag onto the macOS login
+    // item at boot. Best-effort — a failure must not block startup.
+    if let Err(err) =
+        autolaunch::sync_from_config(&autolaunch::OsLoginItem, config.get().launch_at_startup)
+    {
+        eprintln!("gitlabradar: launch-at-login sync failed: {err}");
+    }
     let theme = config.get().theme;
 
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         apply_theme(theme, cx);
 
-        let model = cx.new(|cx| RadarModel::new(polling, cx));
+        let model = cx.new(|cx| RadarModel::new(polling, Arc::clone(&config), cx));
         cx.set_global(AppState {
-            stores: AppStores { config, accounts },
+            stores: AppStores {
+                config,
+                accounts,
+                login: Arc::new(autolaunch::OsLoginItem),
+            },
             model,
             pings,
         });
@@ -235,17 +251,28 @@ fn mount_tray(cx: &mut App) {
 
     cx.observe(&model, |model, cx| {
         let status = model.read(cx).snapshot().status;
+        // Task 22: the detected update rides the same observation — the tray
+        // menu's conditional entry mirrors `update_info`.
+        let update = model.read(cx).update_info().cloned();
         let tray = cx.global::<TrayGlobal>().0.clone();
-        tray.update(cx, |tray, cx| tray.set_status(cx, status));
+        tray.update(cx, |tray, cx| {
+            tray.set_status(cx, status);
+            tray.set_update(cx, update);
+        });
     })
     .detach();
     let status = model.read(cx).snapshot().status;
-    tray.update(cx, |tray, cx| tray.set_status(cx, status));
+    let update = model.read(cx).update_info().cloned();
+    tray.update(cx, |tray, cx| {
+        tray.set_status(cx, status);
+        tray.set_update(cx, update);
+    });
 }
 
 /// Menu/click reactions. `open_prefs` opens (or focuses) the preferences
-/// window; `check_updates` logs until Task 22 wires the real check;
-/// `refresh` polls now.
+/// window; `check_updates` runs an immediate update check (Task 22 — the
+/// result feeds the conditional menu entry + the prefs notice);
+/// `open_update` opens the detected release's page; `refresh` polls now.
 fn tray_callbacks() -> TrayCallbacks {
     TrayCallbacks {
         open_popup: Arc::new(MenubarWindow::toggle),
@@ -254,8 +281,17 @@ fn tray_callbacks() -> TrayCallbacks {
             let model = cx.global::<AppState>().model.clone();
             model.update(cx, |model, _| model.refresh_now());
         }),
-        check_updates: Arc::new(|_cx| {
-            eprintln!("gitlabradar: update check requested (wired in Task 22)");
+        check_updates: Arc::new(|cx| {
+            let model = cx.global::<AppState>().model.clone();
+            model.update(cx, |model, cx| model.request_update_check(cx));
+        }),
+        open_update: Arc::new(|cx| {
+            let model = cx.global::<AppState>().model.clone();
+            let url = model.read(cx).update_info().map(|info| info.url.clone());
+            match url.filter(|url| !url.is_empty()) {
+                Some(url) => gitlabradar::notify::open_url(&url),
+                None => eprintln!("gitlabradar: update entry clicked without a release URL"),
+            }
         }),
         quit: Arc::new(|cx| cx.quit()),
     }

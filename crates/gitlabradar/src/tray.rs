@@ -21,9 +21,10 @@
 //! for `NSImage` and scales it to an 18 pt bar height, which stays crisp on
 //! Retina.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
+use gitlabradar_core::models::UpdateInfo;
 use gitlabradar_core::polling::TrayStatus;
 use gpui_kit::{App, Entity, Global};
 use tray_icon::menu::MenuEvent;
@@ -32,14 +33,17 @@ use tray_icon::{TrayIcon, TrayIconBuilder};
 /// An app-supplied tray reaction, run on the main thread.
 pub type TrayCallback = Arc<dyn Fn(&mut App) + Send + Sync>;
 
-/// The five reactions the tray can trigger. `open_popup` fires from the
-/// menu's "Open GitLabRadar" entry; the rest map to the other entries.
+/// The six reactions the tray can trigger. `open_popup` fires from the
+/// menu's "Open GitLabRadar" entry; the rest map to the other entries —
+/// `open_update` from the conditional "Update available: v…" entry (Task 22,
+/// present only while an update is detected).
 #[derive(Clone)]
 pub struct TrayCallbacks {
     pub open_popup: TrayCallback,
     pub open_prefs: TrayCallback,
     pub refresh: TrayCallback,
     pub check_updates: TrayCallback,
+    pub open_update: TrayCallback,
     pub quit: TrayCallback,
 }
 
@@ -49,6 +53,9 @@ pub struct TrayCallbacks {
 pub struct TrayController {
     tray: Option<TrayIcon>,
     current: Cell<TrayStatus>,
+    /// Detected update (Task 22): drives the conditional menu entry. Kept
+    /// here so the menu can be rebuilt without re-reading the model.
+    update: RefCell<Option<UpdateInfo>>,
 }
 
 /// Global slot keeping the tray alive for the whole application run.
@@ -85,7 +92,7 @@ impl TrayController {
             .with_id("com.tourniercy.gitlabradar.tray")
             .with_icon(icon_for(TrayStatus::Gray))
             .with_tooltip("GitLabRadar")
-            .with_menu(Box::new(build_menu()?))
+            .with_menu(Box::new(build_menu(None)?))
             .build()?;
 
         // Pump: one queued activation → one callback on the GPUI main thread.
@@ -96,6 +103,7 @@ impl TrayController {
                     "refresh" => callbacks.refresh.clone(),
                     "preferences" => callbacks.open_prefs.clone(),
                     "check-updates" => callbacks.check_updates.clone(),
+                    "update-available" => callbacks.open_update.clone(),
                     "quit" => callbacks.quit.clone(),
                     _ => continue,
                 };
@@ -107,6 +115,7 @@ impl TrayController {
         Ok(Self {
             tray: Some(tray),
             current: Cell::new(TrayStatus::Gray),
+            update: RefCell::new(None),
         })
     }
 
@@ -117,7 +126,28 @@ impl TrayController {
         Self {
             tray: None,
             current: Cell::new(TrayStatus::Gray),
+            update: RefCell::new(None),
         }
+    }
+
+    /// Swaps the conditional "Update available" menu entry in (Task 22) or
+    /// out, rebuilding the menu. A no-op while `update` is unchanged and on
+    /// controllers without a native status item.
+    pub fn set_update(&self, _cx: &mut App, update: Option<UpdateInfo>) {
+        if *self.update.borrow() == update {
+            return;
+        }
+        *self.update.borrow_mut() = update.clone();
+        let Some(tray) = &self.tray else { return };
+        let label = update.as_ref().map(|info| update_label(&info.version));
+        let menu = match build_menu(label.as_deref()) {
+            Ok(menu) => menu,
+            Err(err) => {
+                eprintln!("gitlabradar: tray menu rebuild failed: {err}");
+                return;
+            }
+        };
+        tray.set_menu(Some(Box::new(menu)));
     }
 
     /// The icon id currently shown (what `set_status` last applied).
@@ -141,10 +171,19 @@ impl TrayController {
     }
 }
 
-/// Open (→ `open_popup`, Task 15) / Refresh / Preferences… / Check for
-/// updates… / Quit GitLabRadar. The menu pops on any click (menu-first UX —
-/// see the module docs); item ids are the dispatch keys in the event pump.
-fn build_menu() -> Result<tray_icon::menu::Menu, Box<dyn std::error::Error + Send + Sync>> {
+/// The conditional update entry's label (Task 22): the released version,
+/// `v`-prefixed like the git tag.
+fn update_label(version: &str) -> String {
+    format!("Update available: v{version}")
+}
+
+/// Open (→ `open_popup`, Task 15) / Refresh / Preferences… / [Update
+/// available: vX — Task 22, while one is detected] / Check for updates… /
+/// Quit GitLabRadar. The menu pops on any click (menu-first UX — see the
+/// module docs); item ids are the dispatch keys in the event pump.
+fn build_menu(
+    update: Option<&str>,
+) -> Result<tray_icon::menu::Menu, Box<dyn std::error::Error + Send + Sync>> {
     use tray_icon::menu::{MenuItem, PredefinedMenuItem};
     let menu = tray_icon::menu::Menu::with_id("gitlabradar-menu");
     menu.append(&MenuItem::with_id("open", "Open GitLabRadar", true, None))?;
@@ -157,6 +196,9 @@ fn build_menu() -> Result<tray_icon::menu::Menu, Box<dyn std::error::Error + Sen
         None,
     ))?;
     menu.append(&PredefinedMenuItem::separator())?;
+    if let Some(label) = update {
+        menu.append(&MenuItem::with_id("update-available", label, true, None))?;
+    }
     menu.append(&MenuItem::with_id(
         "check-updates",
         "Check for updates…",
@@ -207,6 +249,7 @@ pub fn icon_for(status: TrayStatus) -> tray_icon::Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::TestAppContext;
 
     /// Every status has a real 32×32 sRGBA bitmap behind it (the committed
     /// PNG decodes) in its own color, with an opaque filled center.
@@ -249,5 +292,31 @@ mod tests {
         ] {
             let _ = icon_for(status);
         }
+    }
+
+    /// The conditional entry's label (Task 22): `v`-prefixed released
+    /// version, as in the task brief's "Update available: vX".
+    #[test]
+    fn update_label_carries_the_version() {
+        assert_eq!(update_label("0.3.0"), "Update available: v0.3.0");
+    }
+
+    /// `set_update` on a tray-less controller: stores the state, skips
+    /// redundant swaps, never panics without a native status item. (The
+    /// `build_menu` variants themselves cannot be constructed here — muda
+    /// menus need the main thread — so the menu shape is verified live in
+    /// the Task 22 on-macOS pass.)
+    #[gpui_kit::test]
+    fn set_update_tracks_state_without_tray(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let tray = TrayController::detached();
+            let info = Some(UpdateInfo {
+                version: "0.3.0".into(),
+                url: "https://github.com/rilcydev/GitLabRadar/releases/tag/v0.3.0".into(),
+            });
+            tray.set_update(cx, info.clone());
+            tray.set_update(cx, info.clone());
+            tray.set_update(cx, None);
+        });
     }
 }
