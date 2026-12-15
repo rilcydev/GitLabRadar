@@ -25,16 +25,25 @@ data — none of it is a substitute for section 4:
 
 - `scripts/bundle-macos.sh` produces `dist/GitLabRadar.app` (ad-hoc signed,
   `Identifier=com.tourniercy.gitlabradar`, `Signature=adhoc`) and
-  `dist/GitLabRadar-0.2.9.dmg` (12 MB / 13,053,268 bytes).
-- Binary size: **29,633,968 bytes (~28.3 MiB)** — inside the 30 MB budget,
-  with ~1.7 MiB headroom.
+  `dist/GitLabRadar-0.2.9.dmg` (12 MB / 13,034,867 bytes after the Task 24
+  rebuild).
+- Binary size (rebuilt in Task 24 after the dead-code sweep): **29,600,896
+  bytes (~28.2 MiB)** — inside the 30 MB budget, with ~1.77 MiB headroom.
+- Task 24 budget measurements on the packaged app (idle, no polling
+  activity): RSS over 5 min peaked at 66.8 MiB and settled at ~61.4 MiB —
+  inside the < 100 MB budget, CPU time < 1 s over the window. Cold start
+  (binary exec → first status-bar window, 2 ms polling): 854 ms on the
+  first-ever launch (signature + cache effects), then 217 ms / 213 ms —
+  **misses the < 200 ms target by ~7% at steady state**; recorded as data,
+  not silently accepted (analysis in the Task 24 report).
 - Launching the bundle registers it with LaunchServices as
   `type="UIElement"` — same registration class as the Electron app. This
   required a code fix: `LSUIElement` in `Info.plist` alone is ignored because
   gpui requests windowing as a regular app, so `run()` pins
   `ActivationPolicy::Accessory` at boot (main.rs, commented).
 - `--smoke-tray` from inside the bundle exits 0 (tray mounts, gray → green
-  swap fires).
+  swap fires) — the flag was removed in Task 24 as planned (temporary
+  gate); `--smoke` remains as the CI gate.
 - `install.sh` end-to-end: dry-run modes, sandboxed install from a local DMG
   (custom `GITLABRADAR_INSTALL_DIR`), and the real API resolution path against
   the published `v0.2.9` release. Pinned/latest resolution both return the

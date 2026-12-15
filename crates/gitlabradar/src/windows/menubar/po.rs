@@ -357,9 +357,8 @@ fn loading_state(theme: &Theme) -> AnyElement {
 
 /// TSX `EmptyState` (`po-empty`): copy varies by `hasWatchedProjects`
 /// (config `watchedProjectIds` non-empty). The action button keeps its TSX
-/// `api.app.showPreferences()` role — the preferences window lands in
-/// Task 21, so the click takes the app's interim preferences path (the
-/// same stderr notice the tray's entry and the T19 empty state emit).
+/// `api.app.showPreferences()` role — the click opens (or focuses) the
+/// preferences window.
 fn empty_state(watched: bool, theme: &Theme) -> AnyElement {
     let (title, message, action) = if watched {
         (

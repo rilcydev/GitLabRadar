@@ -191,7 +191,7 @@ fn init_application() {
         // is logged once — the Task 22 on-macOS pass showed macOS 26
         // denying the NSUserNotification "legacy client" connection for
         // every bundle identity (banner never shows; see the task report).
-        println!("gitlabradar: notifications delivered as bundle '{bundle}'");
+        eprintln!("gitlabradar: notifications delivered as bundle '{bundle}'");
         let _ = mac_notification_sys::set_application(&bundle);
     });
 }

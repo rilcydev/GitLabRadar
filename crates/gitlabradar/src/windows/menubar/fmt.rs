@@ -16,10 +16,6 @@
 //! (`if (!dateString) return ''`) likewise vanish: these functions take
 //! `jiff::Timestamp`, which is always a valid instant.
 
-// Tasks 17-19 consume these formatters (row ages, badge classes, release
-// full datetimes); the shell itself only reads `age` so far.
-#![allow(dead_code)]
-
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 
@@ -161,13 +157,6 @@ pub fn untag_age_class_at(now: Timestamp, last_tag_date: Timestamp) -> AgeInfo {
     }
 }
 
-/// The empty-age pair the TS functions return for falsy input; Rust callers
-/// reaching for it mean "no date to show".
-pub const EMPTY_AGE: AgeInfo = AgeInfo {
-    item_class: "",
-    badge_class: "",
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,19 +218,6 @@ mod tests {
     #[test]
     fn format_time_returns_days_for_multi_day_differences() {
         assert_eq!(age_of("2026-07-28T12:00:00Z"), "7d");
-    }
-
-    // TS getAgeInfo/getUntagAgeInfo return { itemClass: '', badgeClass: '' }
-    // for falsy input; the typed port keeps the pair available explicitly.
-    #[test]
-    fn empty_age_info_pair_is_available() {
-        assert_eq!(
-            EMPTY_AGE,
-            AgeInfo {
-                item_class: "",
-                badge_class: ""
-            }
-        );
     }
 
     // ---- getAgeInfo (TS describe('getAgeInfo')) ----

@@ -34,10 +34,8 @@
 //!   `group("release")` and the button fades in via
 //!   `group_hover("release", …)`, and stays clickable while invisible.
 //! - **"Configure projects" button.** The TSX empty state opens
-//!   `showPreferences()`; the preferences window lands in Task 21, so the
-//!   click currently takes the app's interim preferences path (the same
-//!   stderr notice the tray's "Preferences…" item emits) instead of a
-//!   dead button.
+//!   `showPreferences()`; the click opens (or focuses) the preferences
+//!   window.
 
 use std::sync::Arc;
 
@@ -421,8 +419,8 @@ fn loading_state(theme: &Theme) -> AnyElement {
 /// TSX `EmptyState` for a fully empty tab (`releases-empty`): download-tray
 /// icon → glyph stand-in. The "Configure projects" action keeps its button
 /// (unlike the pipelines tab, whose action was unreachable): with accounts
-/// configured but no watched releases it is reachable — it currently takes
-/// the app's interim preferences path (module doc).
+/// configured but no watched releases it is reachable — the click opens
+/// (or focuses) the preferences window.
 fn empty_state(theme: &Theme) -> AnyElement {
     div()
         .id("releases-empty")
