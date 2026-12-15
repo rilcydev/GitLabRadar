@@ -176,6 +176,11 @@ fn run() -> ExitCode {
 
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        // Menu bar app: no Dock icon, no app menu bar (TS `LSUIElement`).
+        // Info.plist alone is not enough — gpui requests windowing as a
+        // regular app, which overrides the LSUIElement hint, so the policy
+        // is pinned here at boot (gpui's documented use for menu bar tools).
+        cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
         apply_theme(theme, cx);
 
         let model = cx.new(|cx| RadarModel::new(polling, Arc::clone(&config), cx));

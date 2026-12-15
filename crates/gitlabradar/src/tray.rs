@@ -252,7 +252,9 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     /// Every status has a real 32×32 sRGBA bitmap behind it (the committed
-    /// PNG decodes) in its own color, with an opaque filled center.
+    /// PNG decodes) in its own color. Sampled point: the top-left head dot's
+    /// center — opaque in the MR-glyph design (Task 23) where the bitmap
+    /// middle is the gap between the heads.
     #[test]
     fn tray_icons_decode_as_distinct_32px_bitmaps() {
         let mut colors = Vec::new();
@@ -271,8 +273,8 @@ mod tests {
             .expect("PNG decodes")
             .to_rgba8();
             assert_eq!(image.dimensions(), (32, 32));
-            let center = image.get_pixel(16, 16);
-            assert_eq!(center.0[3], 255, "{status:?}: center pixel opaque");
+            let center = image.get_pixel(8, 8);
+            assert_eq!(center.0[3], 255, "{status:?}: head pixel opaque");
             colors.push((status, center.0[0], center.0[1], center.0[2]));
         }
         let mut distinct: Vec<_> = colors.iter().map(|c| (c.1, c.2, c.3)).collect();

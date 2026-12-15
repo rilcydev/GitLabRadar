@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template for dist/GitLabRadar.app (scripts/bundle-macos.sh substitutes
+  @VERSION@ from crates/gitlabradar/Cargo.toml).
+
+  LSUIElement keeps the app out of the Dock (menu bar app, like the Electron
+  build's extendInfo). No NSAppleEventsUsageDescription: the app sends no
+  Apple events. CFBundleIconFile names Resources/app.icns without extension.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>GitLabRadar</string>
+	<key>CFBundleExecutable</key>
+	<string>gitlabradar</string>
+	<key>CFBundleIconFile</key>
+	<string>app</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.tourniercy.gitlabradar</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>GitLabRadar</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 Cyril Tournier. Released under the MIT license.</string>
+</dict>
+</plist>
