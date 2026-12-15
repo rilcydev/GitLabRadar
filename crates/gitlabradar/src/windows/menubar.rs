@@ -506,13 +506,12 @@ impl MenubarView {
         body.child(content).into_any_element()
     }
 
-    /// Footer status row: connection dot plus the "Updated x ago" label
-    /// (TSX footer; the label uses `fmt::age` per the Task 16 brief instead
-    /// of the TSX "Updated at HH:MM").
+    /// Footer status row: connection dot plus the "Updated at HH:MM" label
+    /// (TSX footer; `fmt::updated_time` ports the TSX `formatUpdatedAt`).
     fn render_footer(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx);
         let snapshot = self.model.read(cx).snapshot();
-        let updated = fmt::age(snapshot.last_updated);
+        let updated = fmt::updated_time(snapshot.last_updated);
         let dot_color = if snapshot.error.is_some() {
             theme.colors.red
         } else if snapshot.status == TrayStatus::Gray {
@@ -544,10 +543,10 @@ impl MenubarView {
                         div()
                             .id("footer-updated")
                             .test_support()
-                            .aria_label(format!("Updated {updated} ago"))
+                            .aria_label(format!("Updated at {updated}"))
                             .text_size(px(11.0))
                             .text_color(theme.colors.muted_foreground)
-                            .child(format!("Updated {updated} ago")),
+                            .child(format!("Updated at {updated}")),
                     ),
             )
     }
@@ -1000,10 +999,21 @@ mod tests {
             assert!(window.try_find("section-assignee-header").is_some());
             assert!(window.try_find("mr-row-1").is_some());
             assert!(window.try_find("mr-row-2").is_some());
-            // Footer carries the "Updated x ago" label.
-            assert_eq!(
-                window.find("footer-updated").label(),
-                Some("Updated now ago")
+            // Footer carries the "Updated at HH:MM" label. The canned
+            // snapshot's last_updated is the fixture's "now", so only the
+            // shape is pinned here — fmt.rs pins the exact en-US format.
+            let label = window
+                .find("footer-updated")
+                .label()
+                .map(|l| l.to_string())
+                .expect("footer-updated label");
+            let time = label
+                .strip_prefix("Updated at ")
+                .unwrap_or_else(|| panic!("Updated-at prefix, got {label:?}"));
+            assert_eq!(time.len(), 8, "HH:MM AM/PM, got {label:?}");
+            assert!(
+                time.ends_with(" AM") || time.ends_with(" PM"),
+                "got {label:?}"
             );
         })
         .expect("window alive");

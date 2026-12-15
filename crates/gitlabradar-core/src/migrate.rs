@@ -2,7 +2,10 @@
 //! before any store is opened: `config.json` (root-level AppConfig JSON,
 //! possibly with electron-store's `__internal__` key) and `accounts.json`
 //! (root `{"accounts": [...]}`) are adopted in place from the same user-data
-//! dir. Account tokens stay in the Keychain owned by Electron and are never
+//! dir. The menubar popup size Electron kept in a third store,
+//! `window-state.json` (`menuWindowSize`), maps onto the config's
+//! `menubarWindowWidth`/`menubarWindowHeight` during the same merge (spec
+//! §8). Account tokens stay in the Keychain owned by Electron and are never
 //! touched here; the GPUI app prompts for re-entry (Task 21), which is why
 //! every imported account is reported in [`MigrationReport::tokens_required`].
 //!
@@ -18,6 +21,8 @@
 
 use std::fs;
 use std::path::Path;
+
+use serde::Deserialize;
 
 use crate::models::{AppConfig, GitLabAccount};
 use crate::store::accounts::{self, AccountsFile, ACCOUNTS_FILE};
@@ -49,6 +54,21 @@ struct LegacyConfig {
     fields: usize,
 }
 
+/// Legacy electron-store `window-state.json`: the tray only ever persisted
+/// the menubar popup size there (`tray.ts`'s `windowStore`); every other
+/// setting lives in `config.json`.
+#[derive(Debug, Deserialize)]
+struct LegacyWindowState {
+    #[serde(rename = "menuWindowSize", default)]
+    menu_window_size: Option<LegacyWindowSize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyWindowSize {
+    width: f64,
+    height: f64,
+}
+
 /// Imports the Electron store files in `dir` unless already migrated.
 ///
 /// Missing or malformed legacy files degrade to defaults (reported as zeros);
@@ -64,13 +84,25 @@ pub fn migrate_if_needed(dir: &Path) -> CoreResult<MigrationReport> {
 
     let legacy_config = read_legacy_config(dir)?;
     let legacy_accounts = read_legacy_accounts(dir)?;
+    let window_size = read_legacy_window_state(dir)?;
 
-    if let Some(legacy) = &legacy_config {
+    // Everything feeding the config merge: the legacy config object itself,
+    // plus the popup size Electron kept separately in `window-state.json`
+    // (spec §8).
+    if legacy_config.is_some() || window_size.is_some() {
         let store = ConfigStore::load(dir)?;
-        // serde defaults filled every absent key while parsing, so replacing
-        // the in-memory defaults with the parsed config IS the merge.
-        store.update(|config| *config = legacy.config.clone());
-        verify_persisted_config(&store, &legacy.config)?;
+        // serde defaults filled every absent key while parsing, so starting
+        // from the parsed config (defaults when there is none) and
+        // overlaying the window size IS the merge.
+        let mut merged = legacy_config
+            .as_ref()
+            .map_or_else(AppConfig::default, |legacy| legacy.config.clone());
+        if let Some((width, height)) = window_size {
+            merged.menubar_window_width = width;
+            merged.menubar_window_height = height;
+        }
+        store.update(|config| *config = merged.clone());
+        verify_persisted_config(&store, &merged)?;
     }
 
     if !legacy_accounts.is_empty() {
@@ -136,6 +168,26 @@ fn read_legacy_accounts(dir: &Path) -> CoreResult<Vec<GitLabAccount>> {
                 path.display()
             );
             Ok(Vec::new())
+        }
+    }
+}
+
+/// Parses the legacy `window-state.json`; `None` when missing or malformed
+/// (treated as absent, never a failure) or when it carries no
+/// `menuWindowSize`. Returns the `(width, height)` Electron stored there.
+fn read_legacy_window_state(dir: &Path) -> CoreResult<Option<(f64, f64)>> {
+    let path = dir.join("window-state.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    match serde_json::from_str::<LegacyWindowState>(&raw) {
+        Ok(state) => Ok(state.menu_window_size.map(|size| (size.width, size.height))),
+        Err(err) => {
+            eprintln!(
+                "migrate: malformed {}, ignoring: no window size ({err})",
+                path.display()
+            );
+            Ok(None)
         }
     }
 }

@@ -123,3 +123,41 @@ fn empty_dir_reports_zeros_and_marks_migrated() {
     assert!(!dir.path().join("accounts.json").exists());
     assert!(dir.path().join(MARKER).exists());
 }
+
+/// Spec §8: the menubar popup size Electron kept in `window-state.json`
+/// lands in the merged config's `menubarWindowWidth`/`menubarWindowHeight`
+/// alongside the adopted `config.json` values.
+#[test]
+fn window_state_size_migrates_into_the_merged_config() {
+    let dir = seed_dir(&[
+        ("legacy-config.json", "config.json"),
+        ("legacy-window-state.json", "window-state.json"),
+    ]);
+
+    migrate_if_needed(dir.path()).unwrap();
+
+    let config = ConfigStore::load(dir.path()).unwrap();
+    assert_eq!(config.get().menubar_window_width, 777.0);
+    assert_eq!(config.get().menubar_window_height, 555.0);
+    assert_eq!(config.get().theme, Theme::Dark); // config.json still adopted
+    assert!(dir.path().join(MARKER).exists());
+}
+
+/// `window-state.json` alone still migrates the size onto the defaults; a
+/// malformed one degrades to the default sizes without failing the run.
+#[test]
+fn window_state_tolerates_missing_config_and_malformed_input() {
+    let dir = seed_dir(&[("legacy-window-state.json", "window-state.json")]);
+    migrate_if_needed(dir.path()).unwrap();
+    let config = ConfigStore::load(dir.path()).unwrap();
+    assert_eq!(config.get().menubar_window_width, 777.0);
+    assert_eq!(config.get().menubar_window_height, 555.0);
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("window-state.json"), "{not json").unwrap();
+    migrate_if_needed(dir.path()).unwrap();
+    let config = ConfigStore::load(dir.path()).unwrap();
+    assert_eq!(config.get().menubar_window_width, 420.0);
+    assert_eq!(config.get().menubar_window_height, 560.0);
+    assert!(dir.path().join(MARKER).exists());
+}

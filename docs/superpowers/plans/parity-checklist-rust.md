@@ -117,8 +117,9 @@ ship/no-ship for notifications.
       if your data produces one — otherwise note which states you saw.
 - [ ] The glyph is crisp on a Retina display (the @2x bitmap feeds the tray —
       no fuzzy upscaling).
-- [ ] Left-click opens the popup; right-click opens the menu (the split
-      Electron had; gui-tray fork was rejected for exactly this).
+- [ ] Any click (left or right) opens the menu — menu-first by design: the
+      Electron click-split is unreachable on macOS 26 (Task 14 fix-round
+      ruling), and "Open GitLabRadar", the first menu item, opens the popup.
 - [ ] Menu items in order: "Open GitLabRadar", separator, "Refresh",
       "Preferences…", separator, ["Update available: vX" only while an update
       is detected], "Check for updates…", separator, "Quit GitLabRadar".
@@ -221,7 +222,9 @@ ship/no-ship for notifications.
       error auto-clears after ~5s.
 - [ ] After import from a legacy install, accounts that need token re-entry
       prompt for it (tokens never migrated from the Keychain).
-- [ ] Delete asks for confirmation, then removes.
+- [ ] Delete removes the account immediately — no confirmation prompt (a
+      window-modal confirm does not exist in GPUI; removal is immediate by
+      design, see the prefs accounts module doc).
 
 **Projects**
 - [ ] Watched chips (count in section header), short names only; remove "x"

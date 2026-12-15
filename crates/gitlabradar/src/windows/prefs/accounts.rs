@@ -47,6 +47,15 @@ use gpui_kit::{
 /// How long the status line stays visible (TSX `setTimeout(…, 5000)`).
 const STATUS_VISIBLE: Duration = Duration::from_secs(5);
 
+/// Paste guard: `GitLabClient::new` panics on a token that is not a valid
+/// HTTP header value (interior control characters, non-ASCII) — on the main
+/// thread that is an app crash. The engine validates before constructing a
+/// client (polling.rs does the same); the paste forms get that guard too,
+/// so a bad paste shows the inline error and nothing else happens.
+fn token_is_valid_header(token: &str) -> bool {
+    reqwest::header::HeaderValue::from_str(token).is_ok()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StatusKind {
     Success,
@@ -147,6 +156,10 @@ impl AccountsPageView {
             self.show_status("Please fill in all fields", StatusKind::Error, cx);
             return;
         }
+        if !token_is_valid_header(&token) {
+            self.show_status("Token contains invalid characters", StatusKind::Error, cx);
+            return;
+        }
 
         self.submitting = true;
         cx.notify();
@@ -242,6 +255,10 @@ impl AccountsPageView {
         let token = self.reentry_input.read(cx).value().trim().to_string();
         if token.is_empty() {
             self.show_status("Please fill in all fields", StatusKind::Error, cx);
+            return;
+        }
+        if !token_is_valid_header(&token) {
+            self.show_status("Token contains invalid characters", StatusKind::Error, cx);
             return;
         }
         self.submitting = true;
@@ -931,5 +948,110 @@ mod tests {
             assert!(page.read(cx).status.is_some());
         })
         .expect("window alive");
+    }
+
+    /// The guard rejects exactly what the engine rejects: header-invalid
+    /// characters (interior control characters, non-ASCII), accepts a normal
+    /// token.
+    #[test]
+    fn token_is_valid_header_mirrors_the_engine_check() {
+        // Interior control characters (LF) and non-ASCII bytes are rejected;
+        // HTAB is legal in a field value and stays accepted.
+        assert!(!token_is_valid_header("glpat\nnot-a-header"));
+        assert!(!token_is_valid_header("glpat-pasté"));
+        assert!(token_is_valid_header("glpat\ttabbed"));
+        assert!(token_is_valid_header("glpat-valid-token"));
+    }
+
+    /// A pasted token that is not a valid HTTP header value (non-ASCII
+    /// here; the single-line input strips interior newlines before the
+    /// value is read) is rejected inline before any client construction:
+    /// no panic, no account, no stored token, no poll.
+    #[gpui_kit::test]
+    fn add_with_unpasteable_token_shows_inline_error_and_adds_nothing(cx: &mut TestAppContext) {
+        let tokens = TestTokens::default();
+        let accounts = Arc::new(
+            AccountsStore::with_token_store(&data_dir("bad-paste"), Box::new(tokens.clone()))
+                .expect("accounts store loads"),
+        );
+        let (window, model) = open(cx, "bad-paste", Arc::clone(&accounts));
+        // Real I/O would cross back from the tokio runtime; see po.rs.
+        cx.executor().allow_parking();
+        let page = cx
+            .update_window(window.into(), |root, window, cx| {
+                let page = root
+                    .downcast::<AccountsHost>()
+                    .expect("AccountsHost root")
+                    .read(cx)
+                    .page
+                    .clone();
+                fill_add_form(&page, window, cx);
+                page.update(cx, |p, cx| {
+                    p.token_input
+                        .update(cx, |input, cx| input.set_value("glpat-pasté", window, cx))
+                });
+                window.render_frame(cx);
+                window.click(element_id("add-account-btn"), cx);
+                page.clone()
+            })
+            .expect("window alive");
+        wait_for(cx, &page, |page| {
+            page.status.as_ref().is_some_and(|(message, kind)| {
+                *kind == StatusKind::Error && message == "Token contains invalid characters"
+            })
+        });
+        assert!(accounts.get_all().is_empty(), "no account on bad paste");
+        assert_eq!(tokens.entry("anything"), None);
+        assert_eq!(model.update(cx, |model, _| model.refresh_requests()), 0);
+    }
+
+    /// Same guard on the re-entry form: a paste with a non-ASCII character
+    /// is rejected inline and the existing account stays tokenless.
+    #[gpui_kit::test]
+    fn token_re_entry_with_unpasteable_token_shows_inline_error_and_stores_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let (tokens, accounts) = {
+            let dir = data_dir("reentry-bad-paste");
+            std::fs::write(
+                dir.join("accounts.json"),
+                r#"{"accounts":[{"id":"mig-1","name":"Migrated","instanceUrl":"https://gitlab.com","username":"","avatarUrl":null,"isActive":true}]}"#,
+            )
+            .expect("accounts fixture");
+            let tokens = TestTokens::default();
+            let store = AccountsStore::with_token_store(&dir, Box::new(tokens.clone()))
+                .expect("accounts store loads");
+            (tokens, Arc::new(store))
+        };
+        let (window, _model) = open(cx, "reentry-bad-paste", Arc::clone(&accounts));
+        let page = cx
+            .update_window(window.into(), |root, window, cx| {
+                let page = root
+                    .downcast::<AccountsHost>()
+                    .expect("AccountsHost root")
+                    .read(cx)
+                    .page
+                    .clone();
+                window.render_frame(cx);
+                window.click(element_id("account-token-edit-0"), cx);
+                window.render_frame(cx);
+                page.update(cx, |p, cx| {
+                    p.reentry_input
+                        .update(cx, |input, cx| input.set_value("glpat-pasté", window, cx));
+                });
+                window.click(element_id("account-token-save-0"), cx);
+                page.clone()
+            })
+            .expect("window alive");
+        let status = page.update(cx, |page, _| page.status.clone());
+        assert_eq!(
+            status,
+            Some((
+                "Token contains invalid characters".to_string(),
+                StatusKind::Error
+            ))
+        );
+        assert_eq!(tokens.entry("mig-1"), None, "nothing stored");
+        assert_eq!(accounts.token("mig-1"), None, "account unchanged");
     }
 }

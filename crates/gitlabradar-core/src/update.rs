@@ -9,8 +9,17 @@ use serde::Deserialize;
 
 use crate::models::UpdateInfo;
 
-const RELEASES_LATEST_URL: &str =
-    "https://api.github.com/repos/Tourniercy/GitLabRadar/releases/latest";
+/// GitHub `owner/repo` slug of the upstream project — the single source for
+/// every production path that names the repo (`install.sh` keeps its own
+/// `REPO` var, already this value). The original `Tourniercy` owner only
+/// 301-redirects; polling the old slug would silently die if that name is
+/// ever reclaimed.
+pub const GITHUB_REPO: &str = "rilcydev/GitLabRadar";
+
+/// Latest-release endpoint for [`GITHUB_REPO`].
+fn releases_latest_url() -> String {
+    format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
+}
 
 /// Minimal shape of the GitHub "latest release" API response we rely on.
 /// Internal wire struct; the user-facing `UpdateInfo` lives in [`crate::models`].
@@ -68,7 +77,7 @@ pub async fn check_for_update(
 /// error (network, status, decode). Tests inject their own fetch instead.
 pub async fn fetch_latest_release(client: &reqwest::Client) -> Option<GitHubRelease> {
     client
-        .get(RELEASES_LATEST_URL)
+        .get(releases_latest_url())
         .header(reqwest::header::USER_AGENT, "GitLabRadar")
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .send()
@@ -79,4 +88,17 @@ pub async fn fetch_latest_release(client: &reqwest::Client) -> Option<GitHubRele
         .json::<GitHubRelease>()
         .await
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn releases_latest_url_points_at_the_shared_repo_slug() {
+        assert_eq!(
+            releases_latest_url(),
+            "https://api.github.com/repos/rilcydev/GitLabRadar/releases/latest"
+        );
+    }
 }

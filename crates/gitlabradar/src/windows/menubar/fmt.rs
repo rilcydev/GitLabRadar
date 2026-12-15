@@ -4,15 +4,19 @@
 //!
 //! Ported surface: `formatTime` → [`age`], `formatDateTime` →
 //! [`full_datetime`], `getAgeInfo` → [`age_class`], `getUntagAgeInfo` →
-//! [`untag_age_class`]. Every threshold, rounding rule and output string is
+//! [`untag_age_class`], the menubar footer's TSX `formatUpdatedAt` →
+//! [`updated_time`]. Every threshold, rounding rule and output string is
 //! byte-faithful; the ported `format.test.ts` cases live in the tests below
 //! with identical expected strings.
 //!
 //! Not ported: `simpleMarkdown` and its private helpers
 //! (`escapeForMarkdown`/`extractUrlScheme`). They produce sanitised HTML for
 //! Electron's `dangerouslySetInnerHTML`; GPUI never interprets markup, so
-//! there is no HTML sink to sanitise (Task 20 renders descriptions through
-//! gpui-kit's `Markdown` component instead). The empty-string guards
+//! there is no HTML sink to sanitise. (Task 20 renders the PO release
+//! descriptions through the hand-rolled `simpleMarkdown` port in `po.rs` —
+//! headers, bold, italic, inline code, links, bullets as styled GPUI text
+//! runs; the pinned gpui-kit 1.0.0 ships no Markdown component.) The
+//! empty-string guards
 //! (`if (!dateString) return ''`) likewise vanish: these functions take
 //! `jiff::Timestamp`, which is always a valid instant.
 
@@ -72,6 +76,22 @@ pub fn full_datetime_in(ts: Timestamp, tz: TimeZone) -> String {
     ZonedDateTime::new(ts, tz)
         .strftime("%d/%m/%Y %H:%M")
         .to_string()
+}
+
+/// Formats an instant as an en-US 12-hour clock time "HH:MM AM/PM" in the
+/// system time zone: the menubar footer's "Updated at …" label (TSX
+/// `formatUpdatedAt`: `toLocaleTimeString('en-US', { hour: '2-digit',
+/// minute: '2-digit' })`).
+pub fn updated_time(ts: Timestamp) -> String {
+    updated_time_in(ts, TimeZone::system())
+}
+
+/// [`updated_time`] against a caller-supplied zone (the TSX formatted in the
+/// browser's locale/zone; tests pass the zone explicitly, as for
+/// [`full_datetime_in`]).
+pub fn updated_time_in(ts: Timestamp, tz: TimeZone) -> String {
+    // %I zero-pads the 12-hour hour; %p yields the en-US "AM"/"PM" suffix.
+    ZonedDateTime::new(ts, tz).strftime("%I:%M %p").to_string()
 }
 
 /// Classifies an item's age from its creation instant into a CSS
@@ -421,6 +441,35 @@ mod tests {
                 TimeZone::fixed(jiff::tz::Offset::constant(-5))
             ),
             "04/08/2026 04:05"
+        );
+    }
+
+    // ---- formatUpdatedAt (TSX footer, TZ=UTC) ----
+
+    #[test]
+    fn updated_time_formats_an_iso_time_as_en_us_hh_mm_am() {
+        assert_eq!(
+            updated_time_in(ts("2026-08-04T09:05:00Z"), TimeZone::UTC),
+            "09:05 AM"
+        );
+    }
+
+    #[test]
+    fn updated_time_pads_pm_hours_and_switches_the_meridiem() {
+        assert_eq!(
+            updated_time_in(ts("2026-08-04T15:07:00Z"), TimeZone::UTC),
+            "03:07 PM"
+        );
+    }
+
+    #[test]
+    fn updated_time_localizes_into_the_given_zone() {
+        assert_eq!(
+            updated_time_in(
+                ts("2026-08-04T09:05:00Z"),
+                TimeZone::fixed(jiff::tz::Offset::constant(-5))
+            ),
+            "04:05 AM"
         );
     }
 }
