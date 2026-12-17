@@ -4,12 +4,7 @@ members = ["crates/gitlabradar-core", "crates/gitlabradar"]
 
 [workspace.dependencies]
 gpui-kit = "=1.0.0"
-# Tray status item (Task 14 fix-round ruling): tray-icon chosen for menu
-# reliability — the Electron left-click-popup/right-click-menu split is
-# unreachable on macOS 26 (tray-icon's click view never receives mouse
-# events there; proven by elimination, task-14-report.md), so the app ships
-# menu-first: any click opens the menu and "Open GitLabRadar" opens the
-# popup. The gui-tray fork was rejected in the same ruling.
+# Native status icon and context menu. AppKit handles the primary click.
 # Default features (gtk, libxdo) are Linux-only extras — revisit at Linux
 # packaging time.
 tray-icon = { version = "0.24", default-features = false }
@@ -28,8 +23,7 @@ auto-launch = "0.5"
 wiremock = "0.6"
 dirs = "6"
 futures = "0.3"
-# Tray icon decoding only (PNG → sRGBA for tray-core); gpui already pulls the
-# crate, so this adds no new build.
+# Same image types as GPUI for tray glyphs, backgrounds and avatars.
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [workspace.lints.clippy]

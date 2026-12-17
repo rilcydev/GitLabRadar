@@ -48,9 +48,8 @@ data — none of it is a substitute for section 4:
   (custom `GITLABRADAR_INSTALL_DIR`), and the real API resolution path against
   the published `v0.2.9` release. Pinned/latest resolution both return the
   correct `GitLabRadar-0.2.9-arm64.dmg` asset.
-- The four tray PNGs changed from Task 14's plain circles to the TS pipeline's
-  MR-glyph geometry (same 16-unit design, same palette); filenames unchanged,
-  so `tray.rs`'s `include_bytes!` paths still match.
+- Finder, the disk image and the four menu bar states use the original
+  GitLabRadar artwork.
 
 **Not verified by any agent — and why this document exists:** whether any of
 it *looks and behaves* right on your menu bar, and whether macOS 26 will
@@ -64,14 +63,8 @@ actually *display* a notification. See 2.2 and box group 4.10.
   has no Apple trust anchor; Gatekeeper assessment cannot pass. This is why
   `install.sh` runs `xattr -cr`. Only a paid Developer ID + notarization would
   change it.
-- **The DMG is a plain hdiutil UDZO image** (one app icon on a default
-  desktop), not Electron Forge's styled create-dmg layout. `create-dmg` was
-  not installed; the script prefers it automatically when you `brew install
-  create-dmg`.
-- **Icons are regenerated, not byte-identical to the TS ones.** The Rust
-  pipeline re-draws the same MR-glyph geometry with its own rasterizer (the
-  TS pipeline's `sharp` is not installed for the Rust build). Same shapes,
-  same palette, same filenames; anti-aliasing differs by a pixel.
+- **Finder layout:** without `create-dmg`, the disk image uses Finder's
+  default layout. Both variants include the app and an Applications shortcut.
 - **The migration marker already sits in your real data dir**
   (`~/Library/Application Support/gitlabradar/.rust-migrated`, dated
   2026-12-14 from Task 21 verification). A fresh first-launch migration will
@@ -98,11 +91,10 @@ ship/no-ship for notifications.
 
 ## 3. Before you start
 
-1. Build the artifacts: `./scripts/bundle-macos.sh` (runs the icon pipeline,
-   cargo release build, assembly, ad-hoc signing, DMG).
-2. Install like a user would: `./install.sh` (or `--local
-   dist/GitLabRadar-0.2.9.dmg` to skip the download). It stops a running copy,
-   replaces `/Applications/GitLabRadar.app`, clears quarantine, relaunches.
+1. Build the artifacts: `./scripts/bundle-macos.sh`.
+2. Install the local build: `./install.sh --local dist/GitLabRadar-0.2.9.dmg`.
+   It stops a running copy, replaces `/Applications/GitLabRadar.app`,
+   clears quarantine and relaunches.
 3. Work top to bottom in one sitting if you can; quit and relaunch once
    partway through (warm-start catches state that only breaks on re-open).
 
@@ -111,15 +103,15 @@ ship/no-ship for notifications.
 ### 4.1 Tray: four colors + menu
 
 - [ ] With no accounts / before first load settles, the tray glyph is **gray**.
-- [ ] After a successful poll (or with data), the glyph turns **green**.
-- [ ] Force a failure condition you know (bad token, offline) and the glyph
-      turns **red**; a state that maps to **orange** (degraded) shows orange
-      if your data produces one — otherwise note which states you saw.
+- [ ] A visible MR or pipeline with no running or failed pipeline turns the
+      glyph **green**.
+- [ ] A running pipeline turns it **orange**. A failed pipeline takes
+      priority and turns it **red**. Hiding a pipeline removes it from the
+      status calculation.
 - [ ] The glyph is crisp on a Retina display (the @2x bitmap feeds the tray —
       no fuzzy upscaling).
-- [ ] Any click (left or right) opens the menu — menu-first by design: the
-      Electron click-split is unreachable on macOS 26 (Task 14 fix-round
-      ruling), and "Open GitLabRadar", the first menu item, opens the popup.
+- [ ] Left-click toggles the popup directly. Right-click or Control-click
+      opens the menu, with “Open GitLabRadar” as the first entry.
 - [ ] Menu items in order: "Open GitLabRadar", separator, "Refresh",
       "Preferences…", separator, ["Update available: vX" only while an update
       is detected], "Check for updates…", separator, "Quit GitLabRadar".
@@ -222,9 +214,8 @@ ship/no-ship for notifications.
       error auto-clears after ~5s.
 - [ ] After import from a legacy install, accounts that need token re-entry
       prompt for it (tokens never migrated from the Keychain).
-- [ ] Delete removes the account immediately — no confirmation prompt (a
-      window-modal confirm does not exist in GPUI; removal is immediate by
-      design, see the prefs accounts module doc).
+- [ ] Delete asks for confirmation. Cancel preserves the account and its
+      token; Delete removes both and refreshes the popup.
 
 **Projects**
 - [ ] Watched chips (count in section header), short names only; remove "x"
@@ -247,10 +238,10 @@ ship/no-ship for notifications.
 
 ### 4.9 Esc / blur behaviors (popup-wide)
 
-- [ ] Esc hides the popup from any pane (MRs, notes panel open, member picker
-      open, PO mode).
-- [ ] With a dropdown or notes panel open, clicking elsewhere closes that
-      panel; a second click outside closes the popup.
+- [ ] Esc dismisses an open notes panel, member picker or project filter
+      before hiding the popup. Without an overlay, Esc hides it directly.
+- [ ] Clicking elsewhere inside the popup closes the overlay; clicking
+      outside the popup hides the window.
 - [ ] Cmd+R refreshes the popup data.
 
 ### 4.10 Notifications — the macOS 26 question (packaged app ONLY)
@@ -298,10 +289,9 @@ ship/no-ship for notifications.
 
 ### 4.15 DMG install + Gatekeeper
 
-- [ ] Fresh download path: download the release DMG in a browser, run
-      `./install.sh` — it resolves the arm64 DMG from the latest release,
-      replaces the app, relaunches, and no Gatekeeper dialog blocks it
-      (quarantine cleared).
+- [ ] Fresh download path: download the Rust release DMG in a browser, run
+      `./install.sh --local <downloaded-dmg>` and check that the replacement
+      app launches without a Gatekeeper dialog (quarantine cleared).
 - [ ] Opening the installed app directly after a browser download (without
       install.sh) may hit Gatekeeper — expected for ad-hoc; right-click →
       Open is the manual bypass. Record which you saw.

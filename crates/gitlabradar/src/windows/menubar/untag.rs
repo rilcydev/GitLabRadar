@@ -5,43 +5,30 @@
 //! and `UntagProjectRow.tsx` (row anatomy: path title, tag/commits chips,
 //! age-tier time badge, expandable commit list).
 //!
-//! Mount point: `MenubarView::render_body` swaps this in for
-//! `TabKind::Untag` (Task 19).
-//!
 //! Data flow: unlike the other three tabs there is NO dismiss concept and
 //! NO config filtering here — the engine already hides excluded projects
 //! (`untagExcludedProjectIds`, auto-filled for tagless projects) and hands
-//! the tab an [`UntagSnapshot`]. The one interaction,
-//! "Reset exclusions", dispatches through the model:
-//! [`RadarModel::clear_untag_exclusions`] empties the config list and
-//! triggers an untag-only refresh (TS `GITLAB_CLEAR_UNTAG_EXCLUSIONS`,
-//! handlers.ts:340-344); the refreshed counts arrive with the pass's
-//! publish.
+//! the tab an [`UntagSnapshot`]. "Reset exclusions" dispatches through the
+//! model: [`RadarModel::clear_untag_exclusions`] empties the config list and
+//! triggers an untag-only refresh; the refreshed counts arrive with the
+//! pass's publish.
 //!
-//! Deliberate TSX-over-brief decisions (documented in task-19-report.md):
-//! - **Commit rows show NO date.** The brief lists "short id, title,
-//!   author, date", but UntagProjectRow renders `shortId`/`title`/
-//!   `authorName` only — `committedDate` never reaches the DOM.
-//! - **Positional expansion.** Rows expand by their snapshot index (the
-//!   TSX `data-idx`), not the project id, and EVERY row collapses whenever
-//!   a fresh untag publish lands (TSX resets `expandedIndices` on every
-//!   `untagProjects` array change — the vanilla list rebuild is always
-//!   collapsed). [`RadarModel`] mirrors that: the set clears when the untag
-//!   `Arc` identity changes.
-//! - **Own row shell, not `row_card`.** `.untag-item` is a from-scratch
-//!   shell in the source (different padding/radius, purple hover border,
-//!   NO accent bar) — reusing the shared row card would paint an accent bar
-//!   untag rows never had (UntagTab.module.css's doc comment).
-//! - **Loading gate.** The tab gates on the untag snapshot's own `loading`
-//!   flag ("Scanning unreleased commits..."), NOT the radar one — the TS
-//!   `isUntagLoading` is deliberately separate (DataProvider.tsx doc).
+//! Ported literally from the TSX:
+//! - Commit rows show NO date (only `shortId`/`title`/`authorName`).
+//! - Expansion keys off the snapshot index, and every row collapses when a
+//!   fresh untag publish lands (mirroring the TSX's list rebuild).
+//! - `.untag-item` has its own from-scratch shell (different padding/radius,
+//!   purple hover border + shadow, NO accent bar), so it does not reuse
+//!   `row_card`.
+//! - Loading gates on the untag snapshot's own `loading` flag ("Scanning
+//!   unreleased commits..."), not the radar one.
 
 use gpui_kit::component::Theme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, relative, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _,
+    div, px, white, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _,
 };
 
 use crate::state::RadarModel;
@@ -50,6 +37,11 @@ use gitlabradar_core::models::{UntagCommit, UntagProject};
 use gitlabradar_core::polling::UntagSnapshot;
 
 use super::fmt;
+use super::tabs;
+
+// Original 24px tag SVG from `UntagProjectRow.tsx` (also the empty-state
+// icon in the TSX; the shared empty state owns that copy).
+const UNTAG_ICON_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21.41 11.58l-9-9C12.05 2.22 11.55 2 11 2H4c-1.1 0-2 .9-2 2v7c0 .55.22 1.05.59 1.42l9 9c.36.36.86.58 1.41.58.55 0 1.05-.22 1.41-.59l7-7c.37-.36.59-.86.59-1.41 0-.55-.23-1.06-.59-1.42zM5.5 7C4.67 7 4 6.33 4 5.5S4.67 4 5.5 4 7 4.67 7 5.5 6.33 7 5.5 7z"/></svg>"#;
 
 /// `UntagTab.module.css .detailPanel` `rgba(0, 0, 0, 0.15)`.
 const HSLA_BLACK_15: Hsla = Hsla {
@@ -59,7 +51,21 @@ const HSLA_BLACK_15: Hsla = Hsla {
     a: 0.15,
 };
 
-/// The `.item-time-badge` color tier (UntagProjectRow.tsx `badgeClass`):
+/// `--shadow-sm` dark `rgba(0, 0, 0, 0.3)` / light `rgba(0, 0, 0, 0.08)`.
+const HSLA_BLACK_30: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 0.0,
+    a: 0.3,
+};
+const HSLA_BLACK_08: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 0.0,
+    a: 0.08,
+};
+
+/// The `.item-time-badge` color tier (`UntagProjectRow.tsx` `badgeClass`):
 /// (background, border, text) per `UntagTab.module.css` `.badge*`; every
 /// tier has a rule, no fallback needed — `fmt::untag_age_class` only ever
 /// returns these five. Alert uses the distinct `#f97316` tier; critical
@@ -94,7 +100,7 @@ fn badge_colors(badge_class: &str) -> (Hsla, Hsla, Hsla) {
     }
 }
 
-/// TSX `commitsLabel` (index.html:3757): singular below 2.
+/// TSX `commitsLabel`: singular below 2.
 fn commits_label(commits_ahead: i64) -> &'static str {
     if commits_ahead == 1 {
         "commit"
@@ -104,8 +110,9 @@ fn commits_label(commits_ahead: i64) -> &'static str {
 }
 
 /// The commit list (`untag-detail-panel`): sha chip, title, author — the
-/// TSX renders exactly these three fields per commit (no date; module doc).
+/// TSX renders exactly these three fields per commit (no date).
 fn commit_list(idx: usize, commits: &[UntagCommit], theme: &Theme) -> AnyElement {
+    let pal = tx::palette(theme);
     let mut panel = div()
         .id(SharedString::from(format!("untag-detail-{idx}")))
         .test_support()
@@ -114,7 +121,7 @@ fn commit_list(idx: usize, commits: &[UntagCommit], theme: &Theme) -> AnyElement
         .rounded(px(tx::RADIUS_SM))
         .bg(HSLA_BLACK_15)
         .border_1()
-        .border_color(tx::TOKEN_GLASS_BORDER);
+        .border_color(pal.border);
     for (i, commit) in commits.iter().enumerate() {
         let label = format!(
             "{} {} {}",
@@ -130,7 +137,7 @@ fn commit_list(idx: usize, commits: &[UntagCommit], theme: &Theme) -> AnyElement
                 .gap(px(8.0))
                 .py(px(6.0))
                 .when(i + 1 < commits.len(), |row| {
-                    row.border_b_1().border_color(tx::TOKEN_GLASS_BORDER)
+                    row.border_b_1().border_color(pal.border)
                 })
                 .child(
                     div()
@@ -148,16 +155,16 @@ fn commit_list(idx: usize, commits: &[UntagCommit], theme: &Theme) -> AnyElement
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(11.0))
-                        .text_color(tx::TOKEN_TEXT_PRIMARY)
                         .truncate()
+                        .text_size(px(11.0))
+                        .text_color(pal.primary)
                         .child(commit.title.clone()),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
                         .text_size(px(10.0))
-                        .text_color(tx::TOKEN_TEXT_TERTIARY)
+                        .text_color(pal.tertiary)
                         .child(commit.author_name.clone()),
                 ),
         );
@@ -165,16 +172,14 @@ fn commit_list(idx: usize, commits: &[UntagCommit], theme: &Theme) -> AnyElement
     panel.into_any_element()
 }
 
-/// TSX `UntagProjectRow` (index.html:3755-3786): one project row. `idx` is
-/// the row's position in the snapshot — the expand state keys off it, not
-/// the project id (module doc). Clicking anywhere except the expand button
-/// opens `projectWebUrl` (guarded: non-optional at compile time, not at
-/// runtime).
+/// TSX `UntagProjectRow`: one project row. `idx` is the row's position in
+/// the snapshot — the expand state keys off it, not the project id. Clicking
+/// anywhere except the expand button opens `projectWebUrl` (guarded:
+/// non-optional at compile time, not at runtime).
 ///
 /// The shell is `.untag-item`, NOT the shared [`super::tabs::row_card`]:
-/// different
-/// padding (12px 14px vs 14px 16px), radius-md, a purple hover border plus
-/// a shadow, and no accent bar at all (see the module doc).
+/// different padding (12px 14px vs 14px 16px), radius-md, a purple hover
+/// border plus a shadow, and no accent bar at all.
 fn row(
     model: &Entity<RadarModel>,
     project: &UntagProject,
@@ -182,12 +187,16 @@ fn row(
     cx: &App,
     theme: &Theme,
 ) -> AnyElement {
-    // index.html:3756 — the age tier comes from the tag date.
-    let age = project
-        .last_tag_date
-        .parse::<jiff::Timestamp>()
-        .ok()
-        .map(fmt::untag_age_class);
+    let pal = tx::palette(theme);
+    // index.html:3756 — the age tier comes from the tag date; the visible
+    // badge label is the same `formatTime` age used by the TSX.
+    let parsed = project.last_tag_date.parse::<jiff::Timestamp>().ok();
+    let age = parsed.map(|ts| (fmt::untag_age_class(ts), fmt::age(ts)));
+    let hover_shadow = if theme.is_dark() {
+        HSLA_BLACK_30
+    } else {
+        HSLA_BLACK_08
+    };
     // index.html:3770-3772 — guarded rather than trusting the type.
     let commits = &project.commits;
     let has_commits = !commits.is_empty();
@@ -202,19 +211,11 @@ fn row(
             .aria_label(project.project_path.clone())
             .text_size(px(12.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tx::TOKEN_TEXT_PRIMARY)
+            .text_color(pal.primary)
             .truncate()
             .child(project.project_path.clone()),
     );
-    content = content.child(subtitle(
-        model,
-        project,
-        idx,
-        age,
-        has_commits,
-        expanded,
-        theme,
-    ));
+    content = content.child(subtitle(model, project, idx, age, has_commits, expanded));
     if has_commits && expanded {
         content = content.child(commit_list(idx, commits, theme));
     }
@@ -225,20 +226,20 @@ fn row(
         .aria_label(project.project_path.clone())
         .flex()
         .items_start()
-        .gap_3()
+        .gap(px(12.0))
         .px(px(14.0))
         .py(px(12.0))
         .mb(px(8.0))
-        .bg(tx::TOKEN_BG_CARD)
+        .bg(pal.card)
         .border_1()
-        .border_color(tx::TOKEN_GLASS_BORDER)
+        .border_color(pal.border)
         .rounded(px(tx::RADIUS_MD))
         .cursor_pointer()
-        // CSS-only: hover `--shadow-sm` box-shadow.
         .hover(move |style| {
             style
-                .bg(tx::TOKEN_BG_CARD_HOVER)
+                .bg(pal.card_hover)
                 .border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3))
+                .shadow(vec![tx::shadow(2.0, 8.0, hover_shadow)])
         })
         .on_click({
             let url = project.project_web_url.clone();
@@ -249,8 +250,7 @@ fn row(
             }
         })
         .child(
-            // index.html:2017-2032 — 32px orange box, white tag glyph (the
-            // SVG → glyph stand-in, shell convention).
+            // index.html:2017-2032 — 32px orange box, 16px white tag SVG.
             div()
                 .size(px(32.0))
                 .rounded(px(tx::RADIUS_SM))
@@ -259,9 +259,7 @@ fn row(
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .text_color(gpui_kit::white())
-                .text_size(px(16.0))
-                .child("◇"),
+                .child(tx::icon(UNTAG_ICON_SVG, 16.0, white())),
         )
         .child(content)
         .into_any_element()
@@ -274,10 +272,9 @@ fn subtitle(
     model: &Entity<RadarModel>,
     project: &UntagProject,
     idx: usize,
-    age: Option<fmt::AgeInfo>,
+    age: Option<(fmt::AgeInfo, String)>,
     has_commits: bool,
     expanded: bool,
-    _theme: &Theme,
 ) -> AnyElement {
     // index.html:3757 — singular below 2.
     let count_label = commits_label(project.commits_ahead);
@@ -325,18 +322,14 @@ fn subtitle(
             .rounded(px(4.0))
             .child(format!("+{} {count_label}", project.commits_ahead)),
     );
-    // index.html:1353-1385 — the age-tier badge (TS formatTime). Unparsable
-    // dates (never in real data) skip the badge rather than port TS's
-    // "NaNd" — the pipelines-tab precedent.
-    if let Some(age) = age {
-        let (bg, border, fg) = badge_colors(age.badge_class);
+    // index.html:1353-1385 — the age-tier badge (TS formatTime).
+    if let Some((age_info, age_text)) = age {
+        let (bg, border, fg) = badge_colors(age_info.badge_class);
         line = line.child(
             div()
                 .id(SharedString::from(format!("untag-badge-{idx}")))
                 .test_support()
-                .aria_label(fmt::age(
-                    project.last_tag_date.parse().expect("age parsed above"),
-                ))
+                .aria_label(age_text.clone())
                 .min_w(px(36.0))
                 .text_center()
                 .text_size(px(10.0))
@@ -344,36 +337,37 @@ fn subtitle(
                 .px(px(8.0))
                 .py(px(2.0))
                 .rounded(px(6.0))
+                .flex_shrink_0()
                 .bg(bg)
                 .border_1()
                 .border_color(border)
                 .text_color(fg)
-                .child(fmt::age(
-                    project.last_tag_date.parse().expect("age parsed above"),
-                )),
+                .child(age_text),
         );
     }
     if has_commits {
+        let label = if expanded {
+            "Hide commits"
+        } else {
+            "Show commits"
+        };
         line = line.child(
             div()
                 .id(SharedString::from(format!("untag-expand-{idx}")))
                 .test_support()
-                .aria_label(if expanded {
-                    "Hide commits"
-                } else {
-                    "Show commits"
-                })
+                .role(Role::Button)
+                .aria_label(label)
                 .cursor_pointer()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .font_family("Arial")
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
+                .line_height(px(11.0))
                 .text_color(tx::TOKEN_ACCENT_PURPLE)
                 .opacity(0.8)
-                .hover(|style| style.opacity(1.0))
-                .child(if expanded {
-                    "Hide commits"
-                } else {
-                    "Show commits"
-                })
+                .hover(|style| style.opacity(1.0).underline())
+                .child(label)
                 .on_click({
                     let model = model.clone();
                     move |_, _, cx| {
@@ -388,105 +382,13 @@ fn subtitle(
     line.into_any_element()
 }
 
-/// TSX `EmptyState` for a fully settled untag cadence (`untag-empty`): tag
-/// icon → glyph stand-in. No action in the TSX.
-fn empty_state(_theme: &Theme) -> AnyElement {
-    div()
-        .id("untag-empty")
-        .test_support()
-        .aria_label("All Tagged")
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .py(px(48.0))
-        .px(px(24.0))
-        .child(
-            div()
-                .size(px(80.0))
-                .mb(px(20.0))
-                .rounded_full()
-                .bg(tx::TOKEN_BG_CARD)
-                .border_1()
-                .border_color(tx::TOKEN_GLASS_BORDER)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(32.0))
-                .text_color(tx::TOKEN_TEXT_TERTIARY)
-                .child("◇"),
-        )
-        .child(
-            div()
-                .text_size(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tx::TOKEN_TEXT_PRIMARY)
-                .mb(px(8.0))
-                .child("All Tagged"),
-        )
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(tx::TOKEN_TEXT_SECONDARY)
-                .mb(px(24.0))
-                .max_w(px(260.0))
-                .line_height(relative(1.5))
-                .child("All watched projects are up to date with their latest tags"),
-        )
-        .into_any_element()
-}
-
-/// TSX loading state (`untag-loading`) — gated on the untag snapshot's own
-/// flag, not the radar one (module doc).
-fn loading_state(_theme: &Theme) -> AnyElement {
-    // CSS-only: 0.8s linear loading-spin animation.
-    div()
-        .id("untag-loading")
-        .test_support()
-        .aria_label("Scanning unreleased commits...")
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .py(px(48.0))
-        .px(px(24.0))
-        .child(
-            div()
-                .relative()
-                .size(px(40.0))
-                .mb(px(16.0))
-                .child(
-                    div()
-                        .size(px(40.0))
-                        .rounded_full()
-                        .border_3()
-                        .border_color(tx::TOKEN_GLASS_BORDER),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(0.0))
-                        .left(px(10.0))
-                        .w(px(20.0))
-                        .h(px(3.0))
-                        .bg(tx::TOKEN_ACCENT_PURPLE),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(14.0))
-                .text_color(tx::TOKEN_TEXT_SECONDARY)
-                .child("Scanning unreleased commits..."),
-        )
-        .into_any_element()
-}
-
 /// TSX `.exclusionNotice` (index.html:2157-2184): the amber "N projects
 /// excluded (no tags)" banner with its bulk "Reset exclusions" action
-/// (index.html:3750, `resetUntagExclusionsBtn`). Rendered even when the
-/// project list itself is empty — the gate above only bails when BOTH the
-/// list and the count are zero.
-fn exclusion_notice(model: &Entity<RadarModel>, count: usize, _theme: &Theme) -> AnyElement {
+/// (`resetUntagExclusionsBtn`). Rendered even when the project list itself
+/// is empty — the gate above only bails when BOTH the list and the count are
+/// zero.
+fn exclusion_notice(model: &Entity<RadarModel>, count: usize, theme: &Theme) -> AnyElement {
+    let pal = tx::palette(theme);
     let label = format!(
         "{count} project{} excluded (no tags)",
         if count > 1 { "s" } else { "" }
@@ -506,12 +408,13 @@ fn exclusion_notice(model: &Entity<RadarModel>, count: usize, _theme: &Theme) ->
         .border_1()
         .border_color(tx::TOKEN_ACCENT_ORANGE.opacity(0.15))
         .text_size(px(11.0))
-        .text_color(tx::TOKEN_TEXT_SECONDARY)
+        .text_color(pal.secondary)
         .child(label)
         .child(
             div()
                 .id("reset-untag-exclusions-btn")
                 .test_support()
+                .role(Role::Button)
                 .aria_label("Reset exclusions")
                 .cursor_pointer()
                 .px(px(10.0))
@@ -520,8 +423,10 @@ fn exclusion_notice(model: &Entity<RadarModel>, count: usize, _theme: &Theme) ->
                 .bg(tx::TOKEN_ACCENT_ORANGE.opacity(0.15))
                 .border_1()
                 .border_color(tx::TOKEN_ACCENT_ORANGE.opacity(0.3))
+                .font_family("Arial")
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
+                .line_height(px(11.0))
                 .text_color(tx::TOKEN_ACCENT_ORANGE)
                 .hover(move |style| style.bg(tx::TOKEN_ACCENT_ORANGE.opacity(0.25)))
                 .child("Reset exclusions")
@@ -552,12 +457,19 @@ pub fn render_tab(model: &Entity<RadarModel>, cx: &App) -> AnyElement {
     } = untag.as_ref();
     // index.html:3726-3731 — the untag cadence's OWN loading flag.
     if untag.loading {
-        return loading_state(theme);
+        return tabs::loading_state("untag-loading", "Scanning unreleased commits...", theme);
     }
     // index.html:3735-3739 — empty only when the list AND the exclusion
     // count are both zero.
     if untag_projects.is_empty() && *excluded_count == 0 {
-        return empty_state(theme);
+        return tabs::empty_state(
+            "untag-empty",
+            "All Tagged",
+            "All watched projects are up to date with their latest tags",
+            tabs::EmptyIcon::Untag,
+            None,
+            theme,
+        );
     }
 
     let mut root = div()

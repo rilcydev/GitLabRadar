@@ -19,4 +19,14 @@ pub fn apply_theme(theme: CoreTheme, cx: &mut App) {
         CoreTheme::Light => Theme::change(ThemeMode::Light, None, cx),
         CoreTheme::Dark => Theme::change(ThemeMode::Dark, None, cx),
     }
+    style_controls(cx);
+}
+
+// The kit paints input placeholders and focus outlines from its own theme.
+// Theme changes (including macOS appearance changes) reload those colors.
+fn style_controls(cx: &mut App) {
+    Theme::update(cx, |theme| {
+        theme.colors.muted_foreground = theme_exact::palette(theme).tertiary;
+        theme.colors.ring = theme_exact::TOKEN_ACCENT_PURPLE;
+    });
 }

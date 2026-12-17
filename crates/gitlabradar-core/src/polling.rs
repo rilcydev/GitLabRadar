@@ -114,7 +114,7 @@ impl UntagSnapshot {
             untag_projects: Vec::new(),
             excluded_count: 0,
             last_updated: Timestamp::now(),
-            loading: true,
+            loading: false,
         }
     }
 }
@@ -210,7 +210,10 @@ impl PollingEngine {
             seeded: AtomicBool::new(false),
             refreshing: AtomicBool::new(false),
             last: Arc::new(ArcSwap::from_pointee(RadarSnapshot::empty())),
-            untag: Arc::new(ArcSwap::from_pointee(UntagSnapshot::empty())),
+            untag: Arc::new(ArcSwap::from_pointee(UntagSnapshot {
+                loading: true,
+                ..UntagSnapshot::empty()
+            })),
         }
     }
 
@@ -695,6 +698,13 @@ async fn publish_refresh(engine: &PollingEngine, events: &async_channel::Sender<
     let _ = events.send(poll_events).await;
 }
 
+async fn publish_untag(engine: &PollingEngine, events: &async_channel::Sender<Vec<RadarEvent>>) {
+    engine.refresh_untag_once().await;
+    // The UI re-reads both snapshots on a batch. Untag has its own cadence
+    // but no notification events; it must not wait for the next radar poll.
+    let _ = events.send(Vec::new()).await;
+}
+
 async fn poll_loop(
     engine: PollingEngine,
     control: async_channel::Receiver<Control>,
@@ -707,9 +717,7 @@ async fn poll_loop(
     loop {
         tokio::select! {
             _ = ticker.tick() => publish_refresh(&engine, &events).await,
-            _ = untag_ticker.tick() => {
-                engine.refresh_untag_once().await;
-            }
+            _ = untag_ticker.tick() => publish_untag(&engine, &events).await,
             message = control.recv() => match message {
                 Ok(Control::Refresh) => publish_refresh(&engine, &events).await,
                 Ok(Control::RestartInterval) => {
@@ -718,9 +726,7 @@ async fn poll_loop(
                 Ok(Control::Recalculate) => engine.recalculate_status(),
                 // TS `untagPollingService.refresh()` (handlers.ts:337-339):
                 // an untag-only pass, distinct from a full radar refresh.
-                Ok(Control::RefreshUntag) => {
-                    engine.refresh_untag_once().await;
-                }
+                Ok(Control::RefreshUntag) => publish_untag(&engine, &events).await,
                 Ok(Control::Stop) | Err(_) => break,
             },
         }

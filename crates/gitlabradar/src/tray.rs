@@ -1,18 +1,8 @@
 //! Tray status item: the menu-bar icon fed by the radar state.
 //!
-//! Built on `tray-icon` (controller ruling, Task 14 fix round) with a
-//! **menu-first** interaction: any click — left or right — pops the native
-//! menu, whose first entry "Open GitLabRadar" fires the `open_popup`
-//! callback (Task 15 toggles the popup on it). The remaining entries
-//! (Refresh / Preferences… / Check for updates… / Quit) map to the other
-//! callbacks.
-//!
-//! Why not the Electron split (left click → popup, right click → menu)?
-//! Verified on macOS 26 across the whole tool chain: tray-icon's click view
-//! never receives mouse events (it is framed in window-space inside the
-//! button), the button's target/action does not fire for real clicks, and
-//! an attached menu swallows clicks before any action — so a click
-//! distinction is unreachable; the ruling chose the menu-first fallback.
+//! The primary click toggles the popup; right-click and Control-click
+//! open the native menu. The menu also provides keyboard access to the
+//! popup and remains usable if AppKit cannot install the local handler.
 //! Menu activations flow through `MenuEvent::set_event_handler` into a
 //! GPUI main-thread pump (`AsyncApp` is `!Send`, the handler is not).
 //!
@@ -33,10 +23,7 @@ use tray_icon::{TrayIcon, TrayIconBuilder};
 /// An app-supplied tray reaction, run on the main thread.
 pub type TrayCallback = Arc<dyn Fn(&mut App) + Send + Sync>;
 
-/// The six reactions the tray can trigger. `open_popup` fires from the
-/// menu's "Open GitLabRadar" entry; the rest map to the other entries —
-/// `open_update` from the conditional "Update available: v…" entry (Task 22,
-/// present only while an update is detected).
+/// Primary click and menu actions, including the optional update notice.
 #[derive(Clone)]
 pub struct TrayCallbacks {
     pub open_popup: TrayCallback,
@@ -51,6 +38,8 @@ pub struct TrayCallbacks {
 /// closure (dropping it removes the native status item), so `main` parks it
 /// in a [`TrayGlobal`].
 pub struct TrayController {
+    #[cfg(target_os = "macos")]
+    _primary_click: Option<macos::PrimaryClick>,
     tray: Option<TrayIcon>,
     current: Cell<TrayStatus>,
     /// Detected update (Task 22): drives the conditional menu entry. Kept
@@ -95,6 +84,9 @@ impl TrayController {
             .with_menu(Box::new(build_menu(None)?))
             .build()?;
 
+        #[cfg(target_os = "macos")]
+        let primary_click = macos::PrimaryClick::install(&tray, activations);
+
         // Pump: one queued activation → one callback on the GPUI main thread.
         cx.spawn(async move |cx| {
             while let Some(id) = receiver.recv().await.ok().map(|a| a.0) {
@@ -113,6 +105,8 @@ impl TrayController {
         .detach();
 
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            _primary_click: primary_click,
             tray: Some(tray),
             current: Cell::new(TrayStatus::Gray),
             update: RefCell::new(None),
@@ -124,6 +118,8 @@ impl TrayController {
     /// the current icon id.
     pub fn detached() -> Self {
         Self {
+            #[cfg(target_os = "macos")]
+            _primary_click: None,
             tray: None,
             current: Cell::new(TrayStatus::Gray),
             update: RefCell::new(None),
@@ -171,6 +167,72 @@ impl TrayController {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos {
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSWindow};
+
+    use super::{App, MenuActivation, TrayGlobal, TrayIcon};
+
+    /// Ask the actual status item for its window, including after switching
+    /// displays. No private AppKit class names or window enumeration.
+    pub(crate) fn status_window(cx: &App) -> Option<Retained<NSWindow>> {
+        let tray = cx.try_global::<TrayGlobal>()?.0.read(cx).tray.as_ref()?;
+        tray.ns_status_item()?
+            .button(MainThreadMarker::new()?)?
+            .window()
+    }
+
+    pub(super) struct PrimaryClick(Retained<AnyObject>);
+
+    impl PrimaryClick {
+        pub(super) fn install(
+            tray: &TrayIcon,
+            activations: async_channel::Sender<MenuActivation>,
+        ) -> Option<Self> {
+            // An attached NSMenu consumes button actions before tray-icon
+            // can distinguish the buttons. Intercept only our status item's
+            // primary presses, before AppKit starts the menu tracking loop.
+            let button = tray.ns_status_item()?.button(MainThreadMarker::new()?)?;
+            let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
+                // SAFETY: the incoming event is live for this callback.
+                let mouse = unsafe { event.as_ref() };
+                if !mouse
+                    .modifierFlags()
+                    .contains(NSEventModifierFlags::Control)
+                    && button
+                        .window()
+                        .is_some_and(|w| w.windowNumber() == mouse.windowNumber())
+                    && activations.try_send(MenuActivation("open".into())).is_ok()
+                {
+                    std::ptr::null_mut()
+                } else {
+                    event.as_ptr()
+                }
+            });
+            // SAFETY: returns the unmodified event pointer or null. This
+            // monitor is local to our process and retained until Drop.
+            unsafe {
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                    NSEventMask::LeftMouseDown,
+                    &handler,
+                )
+                .map(Self)
+            }
+        }
+    }
+
+    impl Drop for PrimaryClick {
+        fn drop(&mut self) {
+            // SAFETY: the opaque token was returned by AppKit and is removed once.
+            unsafe { NSEvent::removeMonitor(&self.0) };
+        }
+    }
+}
+
 /// The conditional update entry's label (Task 22): the released version,
 /// `v`-prefixed like the git tag.
 fn update_label(version: &str) -> String {
@@ -179,8 +241,7 @@ fn update_label(version: &str) -> String {
 
 /// Open (→ `open_popup`, Task 15) / Refresh / Preferences… / [Update
 /// available: vX — Task 22, while one is detected] / Check for updates… /
-/// Quit GitLabRadar. The menu pops on any click (menu-first UX — see the
-/// module docs); item ids are the dispatch keys in the event pump.
+/// Quit GitLabRadar. Item ids are the dispatch keys in the event pump.
 fn build_menu(
     update: Option<&str>,
 ) -> Result<tray_icon::menu::Menu, Box<dyn std::error::Error + Send + Sync>> {
@@ -210,38 +271,21 @@ fn build_menu(
     Ok(menu)
 }
 
-// The status placeholder icons, generated over the TS app palette. The @2x
-// bitmap feeds the tray directly: tray-icon re-encodes it for `NSImage` and
-// scales to an 18 pt bar height, staying crisp on Retina.
-const ICON_GRAY: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/icons/tray/tray-gray@2x.png"
-));
-const ICON_RED: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/icons/tray/tray-red@2x.png"
-));
-const ICON_ORANGE: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/icons/tray/tray-orange@2x.png"
-));
-const ICON_GREEN: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/icons/tray/tray-green@2x.png"
-));
+fn icon_bytes(status: TrayStatus) -> &'static [u8] {
+    match status {
+        TrayStatus::Gray => include_bytes!("../../../assets/icons/tray-gray@2x.png"),
+        TrayStatus::Red => include_bytes!("../../../assets/icons/tray-red@2x.png"),
+        TrayStatus::Orange => include_bytes!("../../../assets/icons/tray-orange@2x.png"),
+        TrayStatus::Green => include_bytes!("../../../assets/icons/tray-green@2x.png"),
+    }
+}
 
 /// Decodes the status's PNG into a tray icon. Icon swaps are rare (status
 /// changes only), so the decode is not cached.
 pub fn icon_for(status: TrayStatus) -> tray_icon::Icon {
-    let bytes = match status {
-        TrayStatus::Gray => ICON_GRAY,
-        TrayStatus::Red => ICON_RED,
-        TrayStatus::Orange => ICON_ORANGE,
-        TrayStatus::Green => ICON_GREEN,
-    };
-    let image = image::load_from_memory(bytes)
+    let image = image::load_from_memory(icon_bytes(status))
         .expect("tray icon PNG decodes")
-        .to_rgba8();
+        .into_rgba8();
     let (width, height) = image.dimensions();
     tray_icon::Icon::from_rgba(image.into_raw(), width, height).expect("decoded icon is valid RGBA")
 }
@@ -264,14 +308,9 @@ mod tests {
             TrayStatus::Green,
             TrayStatus::Gray,
         ] {
-            let image = image::load_from_memory(match status {
-                TrayStatus::Red => ICON_RED,
-                TrayStatus::Orange => ICON_ORANGE,
-                TrayStatus::Green => ICON_GREEN,
-                TrayStatus::Gray => ICON_GRAY,
-            })
-            .expect("PNG decodes")
-            .to_rgba8();
+            let image = image::load_from_memory(icon_bytes(status))
+                .expect("PNG decodes")
+                .into_rgba8();
             assert_eq!(image.dimensions(), (32, 32));
             let center = image.get_pixel(8, 8);
             assert_eq!(center.0[3], 255, "{status:?}: head pixel opaque");

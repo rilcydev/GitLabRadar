@@ -401,10 +401,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub untag_excluded_project_ids: Vec<i64>,
     /// Menubar popup width in points, persisted on resize (Electron's
-    /// `menuWindowSize`), default 420.
+    /// `menuWindowSize`), default 500.
     #[serde(default = "default_menubar_window_width")]
     pub menubar_window_width: f64,
-    /// Menubar popup height in points, persisted on resize, default 560.
+    /// Menubar popup height in points, persisted on resize, default 650.
     #[serde(default = "default_menubar_window_height")]
     pub menubar_window_height: f64,
 }
@@ -441,12 +441,15 @@ fn default_failed_pipeline_max_age() -> i64 {
     24
 }
 
+pub const DEFAULT_MENUBAR_WINDOW_WIDTH: f64 = 500.0;
+pub const DEFAULT_MENUBAR_WINDOW_HEIGHT: f64 = 650.0;
+
 fn default_menubar_window_width() -> f64 {
-    420.0
+    DEFAULT_MENUBAR_WINDOW_WIDTH
 }
 
 fn default_menubar_window_height() -> f64 {
-    560.0
+    DEFAULT_MENUBAR_WINDOW_HEIGHT
 }
 
 /// Transcribed from `update.ts` `UpdateInfo`.

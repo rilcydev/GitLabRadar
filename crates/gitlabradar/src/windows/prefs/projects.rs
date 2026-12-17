@@ -33,22 +33,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::state::{RadarModel, GITLAB_RUNTIME};
-use crate::windows::prefs::{form_group, page_header, section_title};
+use crate::windows::prefs::{input_box, page_header, secondary_button, section_title};
+use crate::windows::theme_exact as tx;
 use gitlabradar_core::gitlab::GitLabClient;
 use gitlabradar_core::models::wire::GitLabProject;
 use gitlabradar_core::store::{AccountsStore, ConfigStore};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::Theme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
+    div, px, white, AnyElement, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
 };
 
 /// Search debounce (TSX `setTimeout(…, 300)`).
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// Original 24×24 SVG paths from `ProjectsPage.tsx`.
+const SEARCH_ICON_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>"#;
+const CHECK_ICON_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>"#;
 
 /// The search-result list state (TSX `ListState`).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -85,10 +89,10 @@ impl ProjectsPageView {
     ) -> Self {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search for a project..."));
-        cx.subscribe(&search, |this, _input, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.on_query_changed(cx);
-            }
+        cx.subscribe(&search, |this, _input, event, cx| match event {
+            InputEvent::Change => this.on_query_changed(cx),
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            _ => {}
         })
         .detach();
         Self {
@@ -199,14 +203,16 @@ impl ProjectsPageView {
 }
 
 impl Render for ProjectsPageView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx);
+        let p = tx::palette(theme);
         let page = cx.entity().downgrade();
         let watched = self.config.get().watched_projects_data.clone();
         let excluded = self.config.get().untag_excluded_project_ids.clone();
+        let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
 
         // TSX `listContent` switch.
-        let list_content: gpui_kit::AnyElement = match &self.list_state {
+        let list_content: AnyElement = match &self.list_state {
             SearchState::Initial => list_note(
                 "prefs-search-initial",
                 "Load your projects by typing in the search...",
@@ -219,52 +225,78 @@ impl Render for ProjectsPageView {
             SearchState::Empty => list_note("prefs-search-empty", "No projects found", theme),
             SearchState::Results(projects) => {
                 let weak = page.clone();
+                let total = projects.len();
                 div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
                     .children(projects.iter().enumerate().map(|(ix, project)| {
                         let weak = weak.clone();
                         let selected = watched.iter().any(|w| w.id == project.id);
                         let name = project.name.clone();
                         let path_ns = project.path_with_namespace.clone();
                         let project = project.clone();
+                        let checkbox = div()
+                            .size(px(20.0))
+                            .flex_shrink_0()
+                            .rounded(px(6.0))
+                            .border_2()
+                            .border_color(if selected {
+                                p.border.opacity(0.0)
+                            } else {
+                                p.border
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(selected, |d| {
+                                d.bg(tx::gradient_purple()).shadow(vec![tx::shadow(
+                                    2.0,
+                                    8.0,
+                                    tx::TOKEN_ACCENT_PURPLE_GLOW,
+                                )])
+                            })
+                            .when(selected, |d| {
+                                d.child(tx::icon(CHECK_ICON_SVG, 12.0, white()))
+                            });
                         div()
                             .id(SharedString::from(format!("project-row-{ix}")))
                             .test_support()
                             .aria_label(project.name.clone())
+                            .w_full()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_0p5()
+                            .gap(px(14.0))
+                            .px(px(16.0))
+                            .py(px(14.0))
+                            .when(ix + 1 < total, |d| d.border_b_1().border_color(p.border))
                             .cursor_pointer()
-                            .rounded_sm()
-                            .when(selected, |row| row.bg(theme.colors.accent))
-                            .hover(move |style| style.bg(theme.colors.accent))
+                            .hover(|s| s.bg(p.prefs_card_hover))
                             .on_click(move |_, _, cx| {
                                 let project = project.clone();
                                 let _ = weak.update(cx, |page, cx| page.toggle_watch(project, cx));
                             })
+                            .child(checkbox)
                             .child(
                                 div()
-                                    .text_color(if selected {
-                                        theme.colors.primary
-                                    } else {
-                                        theme.colors.muted_foreground
-                                    })
-                                    .text_size(px(13.0))
-                                    .child(if selected { "✓" } else { "" }),
-                            )
-                            .child(
-                                div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(14.0))
+                                            .line_height(px(17.0))
                                             .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.primary)
+                                            .truncate()
                                             .child(name),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.0))
-                                            .text_color(theme.colors.muted_foreground)
+                                            .line_height(px(14.0))
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_color(p.tertiary)
+                                            .truncate()
                                             .child(path_ns),
                                     ),
                             )
@@ -274,9 +306,10 @@ impl Render for ProjectsPageView {
             }
         };
 
-        let mut watched_section = div();
-        if !watched.is_empty() {
-            let chips: Vec<gpui_kit::AnyElement> = watched
+        let watched_section = if watched.is_empty() {
+            None
+        } else {
+            let chips: Vec<AnyElement> = watched
                 .iter()
                 .enumerate()
                 .map(|(ix, project)| {
@@ -286,14 +319,18 @@ impl Render for ProjectsPageView {
                         .id(SharedString::from(format!("watched-chip-{ix}")))
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_0p5()
-                        .mr_1()
-                        .mb_1()
-                        .rounded_full()
-                        .bg(theme.colors.secondary)
-                        .text_size(px(11.0))
+                        .gap(px(6.0))
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .mr(px(6.0))
+                        .mb(px(6.0))
+                        .rounded(px(20.0))
+                        .bg(p.prefs_card)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(12.0))
+                        .line_height(px(15.0))
+                        .text_color(p.primary)
                         .child(project.path.clone())
                         .child(
                             div()
@@ -301,41 +338,53 @@ impl Render for ProjectsPageView {
                                 .test_support()
                                 .aria_label(format!("Remove {}", project.path))
                                 .cursor_pointer()
-                                .text_color(theme.colors.muted_foreground)
-                                .child("✕")
+                                .opacity(0.5)
+                                .hover(|s| s.opacity(1.0))
                                 .on_click(move |_, _, cx| {
                                     let _ = weak.update(cx, |page, cx| page.remove_watched(id, cx));
-                                }),
+                                })
+                                .child(tx::icon(tx::CLOSE, 14.0, p.primary)),
                         )
                         .into_any_element()
                 })
                 .collect();
-            watched_section = watched_section
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .pb_1()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child("Watched projects"),
-                        )
-                        .child(
-                            div()
-                                .id("watched-count")
-                                .px(px(5.0))
-                                .rounded_full()
-                                .bg(theme.colors.muted)
-                                .text_color(theme.colors.muted_foreground)
-                                .text_size(px(10.0))
-                                .child(watched.len().to_string()),
-                        ),
-                )
-                .child(div().flex().flex_wrap().children(chips));
-        }
+            Some(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .mt(px(32.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .mb(px(12.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .line_height(px(16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.secondary)
+                                    .child("Watched projects"),
+                            )
+                            .child(
+                                div()
+                                    .id("watched-count")
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(10.0))
+                                    .bg(tx::gradient_purple())
+                                    .text_color(white())
+                                    .text_size(px(10.0))
+                                    .line_height(px(12.0))
+                                    .child(watched.len().to_string()),
+                            ),
+                    )
+                    .child(div().flex().flex_wrap().children(chips))
+                    .into_any_element(),
+            )
+        };
 
         let exclusions_section = if excluded.is_empty() {
             None
@@ -343,22 +392,23 @@ impl Render for ProjectsPageView {
             let weak = page.clone();
             Some(
                 div()
+                    .w_full()
                     .child(section_title("Untag exclusions", theme))
                     .child(
                         div()
                             .w_full()
-                            .rounded_md()
+                            .rounded(px(tx::RADIUS_LG))
                             .border_1()
-                            .border_color(theme.colors.border)
-                            .bg(theme.colors.popover)
+                            .border_color(p.border)
+                            .bg(p.prefs_card)
                             .overflow_hidden()
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .px_3()
-                                    .py_2()
+                                    .px(px(16.0))
+                                    .py(px(14.0))
                                     .child(
                                         div()
                                             .id("untag-exclusions-count")
@@ -369,26 +419,26 @@ impl Render for ProjectsPageView {
                                                 if excluded.len() == 1 { "" } else { "s" }
                                             ))
                                             .text_size(px(12.0))
-                                            .text_color(theme.colors.muted_foreground)
+                                            .line_height(px(16.0))
+                                            .text_color(p.secondary)
                                             .child(format!(
                                                 "{} project{} excluded from untag scans (no tags found)",
                                                 excluded.len(),
                                                 if excluded.len() == 1 { "" } else { "s" }
                                             )),
                                     )
-                                    .child(
-                                        Button::new(
-                                            "untag-exclusions-clear",
-                                        )
-                                        .label("Clear all")
-                                        .on_click(move |_, _, cx| {
+                                    .child(secondary_button(
+                                        "untag-exclusions-clear",
+                                        "Clear all",
+                                        theme,
+                                        move |_, _, cx| {
                                             let _ = weak.update(cx, |page, cx| {
                                                 page.model.update(cx, |model, cx| {
                                                     model.clear_untag_exclusions(cx)
                                                 });
                                             });
-                                        }),
-                                    ),
+                                        },
+                                    )),
                             )
                             .children(excluded.iter().enumerate().map(|(ix, id)| {
                                 let weak = page.clone();
@@ -397,22 +447,24 @@ impl Render for ProjectsPageView {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .px_3()
-                                    .py_0p5()
+                                    .px(px(16.0))
+                                    .py(px(10.0))
+                                    .border_t_1()
+                                    .border_color(p.border)
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(13.0))
+                                            .line_height(px(16.0))
+                                            .text_color(p.primary)
                                             .child(format!("Project {id}")),
                                     )
-                                    .child(
-                                        Button::new(
-                                            SharedString::from(format!(
-                                                "untag-exclusion-remove-{ix}"
-                                            )),
-                                        )
-                                        .label("Include")
-                                        .ghost()
-                                        .on_click(move |_, _, cx| {
+                                    .child(secondary_button(
+                                        SharedString::from(format!(
+                                            "untag-exclusion-remove-{ix}"
+                                        )),
+                                        "Include",
+                                        theme,
+                                        move |_, _, cx| {
                                             let _ = weak.update(cx, |page, cx| {
                                                 let config = page.config.clone();
                                                 page.model.update(cx, |model, cx| {
@@ -421,58 +473,71 @@ impl Render for ProjectsPageView {
                                                     )
                                                 });
                                             });
-                                        }),
-                                    )
+                                        },
+                                    ))
                                     .into_any_element()
                             })),
-                    ),
+                    )
+                    .into_any_element(),
             )
         };
 
         div()
             .id("prefs-projects")
-            .size_full()
-            .p_4()
-            .max_w(px(640.0))
+            .w_full()
+            .max_w(px(480.0))
+            .flex()
+            .flex_col()
             .child(page_header(
                 "Watched projects",
                 "Select projects whose pipelines you want to follow.",
                 theme,
             ))
-            .child(watched_section)
+            .children(watched_section)
             .child(section_title("Search for a project", theme))
-            .child(form_group(
-                "",
-                div().child(Input::new(&self.search)).into_any_element(),
-                None,
-                theme,
-            ))
+            .child(
+                div()
+                    .id("project-search")
+                    .relative()
+                    .w_full()
+                    .mb(px(16.0))
+                    .child(input_box(&self.search, search_focused, theme, 42.0))
+                    .child(
+                        tx::icon(SEARCH_ICON_SVG, 16.0, p.tertiary)
+                            .absolute()
+                            .left(px(14.0))
+                            .top(px(13.0)),
+                    ),
+            )
             .child(
                 div()
                     .id("prefs-search-list")
                     .w_full()
-                    .rounded_md()
+                    .rounded(px(tx::RADIUS_LG))
                     .border_1()
-                    .border_color(theme.colors.border)
-                    .bg(theme.colors.popover)
-                    .overflow_hidden()
+                    .border_color(p.border)
+                    .bg(p.prefs_card)
+                    .max_h(px(320.0))
+                    .overflow_y_scroll()
                     .child(list_content),
             )
             .children(exclusions_section)
-            .into_element()
     }
 }
 
 /// A one-line list note (the TSX `projectLoading`/`projectEmpty` states).
-fn list_note(id: &str, text: &str, theme: &Theme) -> gpui_kit::AnyElement {
+fn list_note(id: &str, text: &str, theme: &Theme) -> AnyElement {
+    let p = tx::palette(theme);
     div()
         .id(SharedString::from(id))
         .test_support()
         .aria_label(text.to_string())
-        .px_3()
-        .py_3()
-        .text_size(px(12.0))
-        .text_color(theme.colors.muted_foreground)
+        .w_full()
+        .text_center()
+        .p(px(40.0))
+        .text_size(px(13.0))
+        .line_height(px(16.0))
+        .text_color(p.tertiary)
         .child(text.to_string())
         .into_any_element()
 }

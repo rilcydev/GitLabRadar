@@ -46,24 +46,26 @@ fn smoke() -> ExitCode {
         }
     }
 
-    gpui_kit::application().run(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            gpui_kit::WindowOptions {
-                show: false,
-                focus: false,
-                ..Default::default()
-            },
-            cx,
-            |_, cx| cx.new(|_| SmokeWindow),
-        )
-        .detach();
-        cx.spawn(async |cx| {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(
+                gpui_kit::WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| SmokeWindow),
+            )
+            .detach();
+            cx.spawn(async |cx| {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
     ExitCode::SUCCESS
 }
 
@@ -105,36 +107,38 @@ fn run() -> ExitCode {
     }
     let theme = config.get().theme;
 
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        // Menu bar app: no Dock icon, no app menu bar (TS `LSUIElement`).
-        // Info.plist alone is not enough — gpui requests windowing as a
-        // regular app, which overrides the LSUIElement hint, so the policy
-        // is pinned here at boot (gpui's documented use for menu bar tools).
-        cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
-        apply_theme(theme, cx);
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            // Menu bar app: no Dock icon, no app menu bar (TS `LSUIElement`).
+            // Info.plist alone is not enough — gpui requests windowing as a
+            // regular app, which overrides the LSUIElement hint, so the policy
+            // is pinned here at boot (gpui's documented use for menu bar tools).
+            cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
+            apply_theme(theme, cx);
 
-        let model = cx.new(|cx| RadarModel::new(polling, Arc::clone(&config), cx));
-        cx.set_global(AppState {
-            stores: AppStores {
-                config,
-                accounts,
-                login: Arc::new(autolaunch::OsLoginItem),
-            },
-            model,
-            pings,
+            let model = cx.new(|cx| RadarModel::new(polling, Arc::clone(&config), cx));
+            cx.set_global(AppState {
+                stores: AppStores {
+                    config,
+                    accounts,
+                    login: Arc::new(autolaunch::OsLoginItem),
+                },
+                model,
+                pings,
+            });
+
+            mount_tray(cx);
+            mount_menubar(cx);
+            spawn_ping_listener(cx);
         });
-
-        mount_tray(cx);
-        mount_menubar(cx);
-        spawn_ping_listener(cx);
-    });
 
     ExitCode::SUCCESS
 }
 
 /// Opens the popup window (hidden) and registers its Esc binding. Sizes
-/// come from the config (defaults 420×560), clamped to the Electron
+/// come from the config (defaults 500×650), clamped to the Electron
 /// envelope.
 fn mount_menubar(cx: &mut App) {
     let state = cx.global::<AppState>();

@@ -2,39 +2,31 @@
 //! item, hidden — not destroyed — on blur, resized by the user with the size
 //! persisted to config (`menubarWindowWidth`/`menubarWindowHeight`).
 //!
-//! Port of `src/main/tray.ts` `toggleMenuWindow`/`positionWindow` and the
-//! `MenubarApp.tsx` outer layout: header with refresh, tab strip with
-//! counts, per-tab body placeholders (real tabs: Tasks 17-19) and the
-//! footer status row. Submodules: [`fmt`] (formatters ported from
-//! `format.ts`) and [`tabs`] (tab kinds, strip, shared scaffolding).
+//! `MenubarApp.tsx` shell: activity, profile switch, developer tabs,
+//! scrollable content, connection status and preferences.
 //!
 //! Lifecycle: `MenubarWindow::mount` opens the panel hidden once and parks
 //! the handle in the [`MenubarGlobal`]; every later toggle/show reuses it,
 //! so reopening is instant. Because the handle must survive the whole run,
 //! the panel is never closed (only `orderOut`-ed) — see [`native`].
 //!
-//! Anchoring: tray-icon keeps its `NSStatusItem` private, so the status
-//! item's window (`NSStatusBarWindow`, the window AppKit wraps every status
-//! button in — our process owns exactly one) is found by enumeration in
-//! `NSApp.windows` and its frame read via objc2-app-kit. Frame equals the
-//! `NSStatusBarButton`'s screen rect, matching Electron's
-//! `tray.getBounds()` anchor math: centered under the icon, just below the
-//! menu bar, clamped to the item's screen visible frame. Fallback when the
-//! status window cannot be found: top-right of the main screen, just below
-//! the menu bar (logged to stderr, mirroring the briefing's fallback).
+//! Anchor to the actual NSStatusItem window, clamped to its display.
+//! Without a status item, fall back to the main display's top right.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use gitlabradar_core::models::ViewMode;
-use gitlabradar_core::polling::TrayStatus;
+use gitlabradar_core::models::{Theme as CoreTheme, ViewMode};
 use gitlabradar_core::store::{AccountsStore, ConfigStore};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    actions, component::Theme, div, point, px, size, white, AnyElement, App, Bounds, Context,
-    Entity, FocusHandle, FontWeight, Global, KeyBinding, Pixels, Render, Role, SharedString, Size,
-    Subscription, TestSupportExt as _, TitlebarOptions, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    actions,
+    component::{tooltip::Tooltip, Theme},
+    div, point, px, relative, size, white, AnyElement, App, Bounds, ClipboardItem, Context, Easing,
+    Entity, FocusHandle, FontWeight, Global, KeyBinding, Pixels, Render, Role, ScrollHandle,
+    SharedString, Size, Subscription, Task, TestSupportExt as _, TimedTransformation,
+    TitlebarOptions, Transformation, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowKind, WindowOptions,
 };
 
 mod fmt;
@@ -46,7 +38,7 @@ mod tabs;
 mod untag;
 
 use crate::state::RadarModel;
-use crate::windows::theme_exact as tx;
+use crate::windows::{prefs::PrefsWindow, theme_exact as tx};
 use tabs::TabKind;
 
 // Reactions bound on the popup's root element: Esc hides the popup (the
@@ -56,9 +48,39 @@ actions!(gitlabradar, [HideMenubar, RefreshRadar]);
 /// Key context the Esc binding matches against (the popup's root element).
 const KEY_CONTEXT: &str = "Menubar";
 
-/// Config defaults, mirroring Electron's `menuWindowSize` fallback.
-pub const DEFAULT_MENUBAR_WINDOW_WIDTH: f64 = 420.0;
-pub const DEFAULT_MENUBAR_WINDOW_HEIGHT: f64 = 560.0;
+pub use gitlabradar_core::models::{DEFAULT_MENUBAR_WINDOW_HEIGHT, DEFAULT_MENUBAR_WINDOW_WIDTH};
+
+const UPDATE_COMMAND: &str = "brew upgrade --cask gitlabradar";
+const REFRESH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M13.65 2.35A8 8 0 1 0 16 8h-2a6 6 0 1 1-1.76-4.24L10 6h6V0l-2.35 2.35z"/></svg>"#;
+const UPDATE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 4l-8 8h5v8h6v-8h5z"/></svg>"#;
+const SHIMMER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><defs><linearGradient id="shine"><stop stop-opacity="0"/><stop offset=".5" stop-opacity=".2"/><stop offset="1" stop-opacity="0"/></linearGradient></defs><rect width="36" height="36" fill="url(#shine)"/></svg>"##;
+const PULSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><circle cx="7" cy="7" r="7"/></svg>"#;
+
+fn activity(counts: [usize; 4]) -> String {
+    use std::fmt::Write;
+    let mut label = String::new();
+    for (count, noun) in counts
+        .into_iter()
+        .zip(["MR", "pipeline", "release", "untag"])
+    {
+        if count == 0 {
+            continue;
+        }
+        if !label.is_empty() {
+            label.push_str(" • ");
+        }
+        let plural = if count > 1 && noun != "untag" {
+            "s"
+        } else {
+            ""
+        };
+        write!(label, "{count} {noun}{plural}").unwrap();
+    }
+    if label.is_empty() {
+        label.push_str("No activity");
+    }
+    label
+}
 
 /// Sizing envelope, mirroring the Electron BrowserWindow constraints
 /// (minWidth/minHeight/maxWidth/maxHeight). The min is enforced by the
@@ -230,7 +252,14 @@ struct MenubarView {
     model: Entity<RadarModel>,
     /// Developer tab currently shown (`activeTab` in `MenubarApp.tsx`).
     active_tab: TabKind,
+    scroll: [ScrollHandle; 5],
+    // Only a new radar publication finishes a refresh, not an unrelated
+    // model notification (member search, update availability, etc.).
+    refreshing: Option<jiff::Timestamp>,
+    refresh_tail: Option<Task<()>>,
+    copy_confirmation: Option<Task<()>>,
     persist_scheduled: bool,
+    _appearance_watch: Subscription,
     /// Re-renders whenever the engine publishes a new snapshot.
     _model_watch: Option<Subscription>,
     _blur_watch: Option<Subscription>,
@@ -256,7 +285,30 @@ impl MenubarView {
         let _resize_watch = Some(cx.observe_window_bounds(window, |this, window, cx| {
             this.on_bounds_changed(window, cx);
         }));
-        let _model_watch = Some(cx.observe(&model, |_, _, cx| cx.notify()));
+        let _appearance_watch = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.config.get().theme == CoreTheme::System {
+                Theme::sync_system_appearance(Some(window), cx);
+                super::style_controls(cx);
+            }
+        });
+        let _model_watch = Some(cx.observe(&model, |this, model, cx| {
+            if this
+                .refreshing
+                .is_some_and(|start| start != model.read(cx).snapshot().last_updated)
+            {
+                this.refreshing = None;
+                this.refresh_tail = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(500))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.refresh_tail = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            cx.notify();
+        }));
 
         // The transparent-titlebar trick keeps the standard buttons around;
         // a menubar popup wants none of them.
@@ -274,7 +326,12 @@ impl MenubarView {
             accounts,
             model,
             active_tab: TabKind::MergeRequests,
+            scroll: Default::default(),
+            refreshing: None,
+            refresh_tail: None,
+            copy_confirmation: None,
             persist_scheduled: false,
+            _appearance_watch,
             _model_watch,
             _blur_watch,
             _resize_watch,
@@ -299,8 +356,37 @@ impl MenubarView {
 
     /// Dispatches an immediate poll through the model — the refresh button
     /// and the Cmd+R action land here (TS `handleRefresh`).
-    fn refresh(&self, cx: &mut Context<Self>) {
-        self.model.update(cx, |model, _| model.refresh_now());
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        self.refresh_tail = None;
+        self.refreshing = Some(model.snapshot().last_updated);
+        model.refresh_now();
+        cx.notify();
+    }
+
+    fn set_profile(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        if self.config.get().view_mode == mode {
+            return;
+        }
+        self.config.update(|config| config.view_mode = mode);
+        self.model.update(cx, |model, cx| {
+            model.restart_interval();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn copy_update(&mut self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(UPDATE_COMMAND.into()));
+        let timer = cx.background_executor().timer(Duration::from_secs(2));
+        self.copy_confirmation = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.copy_confirmation = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -317,13 +403,14 @@ impl MenubarView {
     /// throttles to TS `CHECK_THROTTLE`, 10 min).
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visible = true;
+        cx.notify();
         window.focus(&self.focus, cx);
         self.model.update(cx, |model, cx| model.on_popup_show(cx));
 
         #[cfg(target_os = "macos")]
         if let Some(ns_window) = native::ns_window(window) {
             let width = ns_window.frame().size.width;
-            let anchor = match native::anchor(width) {
+            let anchor = match native::anchor(cx, width) {
                 Some(anchor) => anchor,
                 None => match native::fallback_anchor(width) {
                     Some(anchor) => {
@@ -342,8 +429,14 @@ impl MenubarView {
 
     /// Orders the panel out; the window (and its GPUI state) stays alive so
     /// reopening is instant.
-    fn hide(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            model.set_po_filter_open(false, cx);
+            model.close_member_picker(cx);
+            model.close_notes(cx);
+        });
         self.visible = false;
+        cx.notify();
         #[cfg(target_os = "macos")]
         if let Some(ns_window) = native::ns_window(window) {
             native::hide_panel(&ns_window);
@@ -386,65 +479,275 @@ impl MenubarView {
         .detach();
     }
 
-    fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let _theme = Theme::global(cx);
-        // `MenubarApp.module.css .header`: 16px 20px padding,
-        // `--bg-elevated-menubar`, 1px `--glass-border` bottom; title 15px
-        // semibold `--text-primary` (gradient text clip is CSS-only);
-        // refresh button 36px square, card bg, glass border, `--radius-md`,
-        // `--text-secondary`, purple hover border. The header's CSS
-        // `backdrop-filter` blur/saturate is CSS-only.
+    fn render_update(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let update = self.model.read(cx).update_info()?;
+        let url = update.url.clone();
+        let label = SharedString::from(format!("Update available: v{}", update.version));
+        let copy = if self.copy_confirmation.is_some() {
+            "✓ Copied"
+        } else {
+            "Copy update command"
+        };
+        Some(
+            div()
+                .id("update-banner")
+                .w_full()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(8.))
+                .bg(tx::gradient_purple())
+                .text_color(white())
+                .font_family("Arial")
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tx::icon(UPDATE, 14., white()))
+                .child(
+                    div()
+                        .id("update-info")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(label.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .line_height(px(14.))
+                        .hover(|style| style.underline())
+                        .child(label)
+                        .tooltip(|window, cx| {
+                            Tooltip::new("See what's new in this release").build(window, cx)
+                        })
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+                .child(
+                    div()
+                        .id("copy-update")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(copy)
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .bg(white().opacity(0.18))
+                        .rounded(px(tx::RADIUS_SM))
+                        .border_1()
+                        .border_color(white().opacity(0.5))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .text_size(px(11.))
+                        .line_height(px(12.))
+                        .hover(|s| s.bg(white().opacity(0.3)))
+                        .tooltip(|window, cx| Tooltip::new(UPDATE_COMMAND).build(window, cx))
+                        .child(copy)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_update(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_header(&self, counts: [usize; 4], cx: &Context<Self>) -> impl IntoElement {
+        let p = tx::palette(Theme::global(cx));
+        let subtitle = SharedString::from(activity(counts));
+        let spinning = self.visible && (self.refreshing.is_some() || self.refresh_tail.is_some());
         div()
             .id("menubar-header")
+            .relative()
             .flex()
+            .flex_shrink_0()
             .items_center()
-            .justify_between()
-            .px(px(20.0))
-            .py(px(16.0))
-            .bg(tx::TOKEN_BG_ELEVATED)
+            .px(px(20.))
+            .py(px(16.))
+            .bg(p.elevated)
             .border_b_1()
-            .border_color(tx::TOKEN_GLASS_BORDER)
+            .border_color(p.border)
             .child(
                 div()
-                    .text_size(px(15.0))
-                    .text_color(tx::TOKEN_TEXT_PRIMARY)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("GitLabRadar"),
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(p.highlight),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .size(px(36.))
+                    .mr(px(14.))
+                    .rounded(px(tx::RADIUS_MD))
+                    .overflow_hidden()
+                    .bg(tx::gradient_purple())
+                    .shadow(tx::glow(p, 20.))
+                    .when(self.visible, |el| {
+                        el.child(
+                            tx::icon(SHIMMER, 36., white())
+                                .absolute()
+                                .inset_0()
+                                .with_timed_transformation(
+                                    TimedTransformation::new(Duration::from_secs(3))
+                                        .from(Transformation::translate(point(px(-36.), px(0.))))
+                                        .to(Transformation::translate(point(px(36.), px(0.))))
+                                        .with_easing(Easing::EaseInOut)
+                                        .with_max_fps(20.),
+                                ),
+                        )
+                    })
+                    .child(tx::icon(tx::LOGO, 20., white())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .line_height(px(22.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.primary)
+                            .child("GitLabRadar"),
+                    )
+                    .child(
+                        div()
+                            .id("header-subtitle")
+                            .test_support()
+                            .aria_label(subtitle.clone())
+                            .mt(px(1.))
+                            .text_size(px(11.))
+                            .line_height(px(16.5))
+                            .text_color(p.tertiary)
+                            .child(subtitle),
+                    ),
             )
             .child(
                 div()
                     .id("refresh-btn")
+                    .group("refresh-btn")
                     .test_support()
+                    .role(Role::Button)
                     .aria_label("Refresh")
                     .cursor_pointer()
-                    .size(px(36.0))
+                    .size(px(36.))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(tx::RADIUS_MD))
-                    .bg(tx::TOKEN_BG_CARD)
+                    .bg(p.card)
                     .border_1()
-                    .border_color(tx::TOKEN_GLASS_BORDER)
-                    .text_size(px(14.0))
-                    .text_color(tx::TOKEN_TEXT_SECONDARY)
+                    .border_color(p.border)
+                    .text_color(p.secondary)
                     .hover(move |style| {
                         style
-                            .bg(tx::TOKEN_BG_CARD_HOVER)
-                            .text_color(tx::TOKEN_TEXT_PRIMARY)
+                            .bg(p.card_hover)
+                            .text_color(p.primary)
                             .border_color(tx::TOKEN_ACCENT_PURPLE)
+                            .shadow(vec![tx::shadow(0., 20., tx::TOKEN_ACCENT_PURPLE_GLOW)])
                     })
-                    // Glyph stands in for the TSX SVG arrow; icons/assets are
-                    // wired in Task 23. The spin animation on refresh is
-                    // CSS-only.
-                    .child("↻")
+                    .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
+                    .child(
+                        tx::icon(REFRESH, 16., p.secondary)
+                            .group_hover("refresh-btn", move |s| s.text_color(p.primary))
+                            .when(spinning, |icon| {
+                                icon.with_timed_transformation(
+                                    TimedTransformation::rotation(
+                                        Duration::from_millis(800),
+                                        Transformation::default(),
+                                    )
+                                    .with_easing(Easing::EaseInOut)
+                                    .with_max_fps(30.),
+                                )
+                            }),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
     }
 
-    fn render_tab_strip(&self, counts: [usize; 4], cx: &Context<Self>) -> impl IntoElement {
+    fn render_profiles(&self, mode: ViewMode, cx: &Context<Self>) -> impl IntoElement {
+        let p = tx::palette(Theme::global(cx));
+        let profiles = [
+            ("profile-developer", "Developer", ViewMode::Developer),
+            (
+                "profile-product-owner",
+                "Product Owner",
+                ViewMode::ProductOwner,
+            ),
+        ];
+        div()
+            .id("profile-nav")
+            .flex()
+            .flex_shrink_0()
+            .gap(px(6.))
+            .pt(px(8.))
+            .pb(px(12.))
+            .px(px(20.))
+            .bg(p.elevated)
+            .border_b_1()
+            .border_color(p.border)
+            .children(profiles.into_iter().map(|(id, label, profile)| {
+                let active = mode == profile;
+                div()
+                    .id(id)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_selected(active)
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .rounded(px(tx::RADIUS_MD))
+                    .border_1()
+                    .font_family("Arial")
+                    .text_size(px(12.))
+                    .line_height(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(active, |el| {
+                        // GPUI paints the shadow through transparent fills.
+                        // Cover its center with the color of the navigation bar.
+                        el.bg(p.base.blend(p.elevated))
+                            .text_color(tx::TOKEN_ACCENT_PURPLE)
+                            .border_color(tx::TOKEN_ACCENT_PURPLE)
+                            .shadow(vec![
+                                tx::shadow(0., 0., tx::TOKEN_ACCENT_PURPLE).spread_radius(px(1.)),
+                                tx::shadow(0., 16., tx::TOKEN_ACCENT_PURPLE_GLOW),
+                            ])
+                    })
+                    .when(!active, |el| {
+                        el.bg(p.card)
+                            .border_color(p.border)
+                            .text_color(p.secondary)
+                            .hover(move |s| {
+                                s.bg(p.card_hover)
+                                    .text_color(p.primary)
+                                    .border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3))
+                            })
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_profile(profile, cx)))
+            }))
+    }
+
+    fn render_tab_strip(
+        &self,
+        counts: [usize; 4],
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let theme = Theme::global(cx);
         let view = cx.entity().downgrade();
-        tabs::tab_strip(self.active_tab, counts, theme, move |kind, cx| {
+        let compact = window.viewport_size().width < px(450.);
+        tabs::tab_strip(self.active_tab, counts, compact, theme, move |kind, cx| {
             let _ = view.update(cx, |view, cx| {
                 view.active_tab = kind;
                 cx.notify();
@@ -452,142 +755,185 @@ impl MenubarView {
         })
     }
 
-    /// Red banner carrying the poll error; naturally dismissed by the next
-    /// successful poll republishing an error-free snapshot.
-    fn render_error_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let _theme = Theme::global(cx);
-        let error = self.model.read(cx).snapshot().error.clone()?;
-        Some(
-            div()
-                .id("error-banner")
-                .test_support()
-                .role(Role::Status)
-                .aria_label(error.clone())
-                .mx(px(20.0))
-                .mt(px(8.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(tx::RADIUS_MD))
-                .bg(tx::TOKEN_ACCENT_RED)
-                .text_color(white())
-                .text_size(px(11.0))
-                .child(error)
-                .into_any_element(),
-        )
-    }
-
-    fn render_body(&self, _counts: [usize; 4], cx: &Context<Self>) -> impl IntoElement {
-        let _theme = Theme::global(cx);
-        // `MenubarApp.module.css .content`: 16px 20px padding, scroll-y.
+    fn render_body(&self, mode: ViewMode, cx: &Context<Self>) -> impl IntoElement {
+        let scroll = if mode == ViewMode::ProductOwner {
+            4
+        } else {
+            self.active_tab.ix()
+        };
         let body = div()
             .id("menubar-body")
             .flex_1()
+            .min_h_0()
+            .overflow_x_hidden()
             .overflow_y_scroll()
-            .px(px(20.0))
-            .py(px(16.0));
-        if !self.accounts.has_accounts() {
-            return body
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(tx::TOKEN_TEXT_SECONDARY)
-                        .child("No accounts configured yet."),
-                )
-                .into_any_element();
-        }
-        if self.config.get().view_mode == ViewMode::ProductOwner {
-            // Task 20: the real PO view (grouped releases, filter, "Load
-            // more"); the tab strip is hidden for the mode (TSX
-            // `tabsDisplay`). No placeholder anymore.
-            return body
-                .child(po::render_view(
-                    &self.model,
-                    Arc::clone(&self.config),
-                    Arc::clone(&self.accounts),
-                    cx,
-                ))
-                .into_any_element();
+            .track_scroll(&self.scroll[scroll])
+            .px(px(20.))
+            .py(px(16.));
+        if mode == ViewMode::ProductOwner {
+            return body.child(po::render_view(
+                &self.model,
+                Arc::clone(&self.config),
+                Arc::clone(&self.accounts),
+                cx,
+            ));
         }
         let content = match self.active_tab {
-            // Task 17: the real MR tab (sections, badges, dismiss).
             TabKind::MergeRequests => mrs::render_tab(
                 &self.model,
                 Arc::clone(&self.config),
                 Arc::clone(&self.accounts),
                 cx,
             ),
-            // Task 18: the real pipelines tab (rows, chips, jobs, dismiss).
             TabKind::Pipelines => pipelines::render_tab(&self.model, Arc::clone(&self.config), cx),
-            // Task 19: the real releases tab (sections per project,
-            // deployment rows, dismiss) and untag tab (exclusions, commit
-            // lists).
             TabKind::Releases => releases::render_tab(&self.model, Arc::clone(&self.config), cx),
             TabKind::Untag => untag::render_tab(&self.model, cx),
         };
-        body.child(content).into_any_element()
+        body.child(content)
     }
 
-    /// Footer status row: connection dot plus the "Updated at HH:MM" label
-    /// (TSX footer; `fmt::updated_time` ports the TSX `formatUpdatedAt`).
     fn render_footer(&self, cx: &Context<Self>) -> impl IntoElement {
-        let _theme = Theme::global(cx);
+        let p = tx::palette(Theme::global(cx));
         let snapshot = self.model.read(cx).snapshot();
-        let updated = fmt::updated_time(snapshot.last_updated);
-        // `.statusDotConnected` accent-green / `.statusDotError` accent-red /
-        // `.statusDotOffline` `--text-muted`; `.statusText` 11px tertiary.
-        let dot_color = if snapshot.error.is_some() {
+        let updated = if snapshot.loading {
+            SharedString::new_static("Not connected")
+        } else {
+            SharedString::from(format!(
+                "Updated at {}",
+                fmt::updated_time(snapshot.last_updated)
+            ))
+        };
+        let dot = if snapshot.loading {
+            p.muted
+        } else if snapshot.error.is_some() {
             tx::TOKEN_ACCENT_RED
-        } else if snapshot.status == TrayStatus::Gray {
-            tx::TOKEN_TEXT_MUTED
         } else {
             tx::TOKEN_ACCENT_GREEN
+        };
+        let indicator = div()
+            .id("status-dot")
+            .relative()
+            .size(px(8.))
+            .rounded_full()
+            .bg(dot)
+            .when(self.visible && !snapshot.loading, |el| {
+                el.child(
+                    tx::icon(PULSE, 14., dot)
+                        .absolute()
+                        .top(px(-3.))
+                        .left(px(-3.))
+                        .with_timed_transformation(
+                            TimedTransformation::new(Duration::from_secs(2))
+                                .from(Transformation::alpha(0.3))
+                                .to(Transformation::alpha(0.).with_scaling(size(1.5, 1.5)))
+                                .alternate()
+                                .with_easing(Easing::EaseInOut)
+                                .with_max_fps(20.),
+                        ),
+                )
+            });
+        let status = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(indicator)
+            .child(
+                div()
+                    .id("footer-updated")
+                    .test_support()
+                    .aria_label(updated.clone())
+                    .text_size(px(11.))
+                    .line_height(px(16.5))
+                    .text_color(p.tertiary)
+                    .child(updated),
+            );
+        // Keep the poll error readable without inserting an extra banner
+        // between the tabs and their scrollable content.
+        let status = if let Some(error) = &snapshot.error {
+            let error = SharedString::from(error.clone());
+            status
+                .id("error-banner")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(error.clone())
+                .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx))
+                .into_any_element()
+        } else {
+            status.into_any_element()
         };
         div()
             .id("menubar-footer")
             .flex()
+            .flex_shrink_0()
             .items_center()
-            .px(px(20.0))
-            .py(px(14.0))
-            .bg(tx::TOKEN_BG_ELEVATED)
+            .justify_between()
+            .px(px(20.))
+            .py(px(14.))
+            .bg(p.elevated)
             .border_t_1()
-            .border_color(tx::TOKEN_GLASS_BORDER)
+            .border_color(p.border)
+            .child(status)
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .id("status-dot")
-                            .size(px(8.0))
-                            .rounded_full()
-                            .bg(dot_color),
-                    )
-                    .child(
-                        div()
-                            .id("footer-updated")
-                            .test_support()
-                            .aria_label(format!("Updated at {updated}"))
-                            .text_size(px(11.0))
-                            .text_color(tx::TOKEN_TEXT_TERTIARY)
-                            .child(format!("Updated at {updated}")),
-                    ),
+                    .id("prefs-link")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Preferences")
+                    .cursor_pointer()
+                    .px(px(12.))
+                    .py(px(6.))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tx::TOKEN_ACCENT_PURPLE)
+                    .rounded(px(tx::RADIUS_SM))
+                    .bg(tx::TOKEN_ACCENT_PURPLE.opacity(0.1))
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
+                    .hover(|s| {
+                        s.bg(tx::TOKEN_ACCENT_PURPLE.opacity(0.2))
+                            .border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3))
+                    })
+                    .child("Preferences")
+                    .on_click(|_, _, cx| PrefsWindow::open(cx)),
             )
     }
 }
 
 impl Render for MenubarView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx);
+        let p = tx::palette(theme);
         let counts = self.tab_counts(cx);
-        let show_tabs =
-            self.accounts.has_accounts() && self.config.get().view_mode == ViewMode::Developer;
+        let has_accounts = self.accounts.has_accounts();
+        let mode = if has_accounts {
+            self.config.get().view_mode
+        } else {
+            self.active_tab = TabKind::MergeRequests;
+            ViewMode::Developer
+        };
         div()
             .id("menubar-root")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &HideMenubar, window, cx| {
-                this.hide(window, cx);
+                let dismissed = this.model.update(cx, |model, cx| {
+                    if model.po_filter_open() {
+                        model.set_po_filter_open(false, cx);
+                    } else if model.member_picker().is_some() {
+                        model.close_member_picker(cx);
+                    } else if model.notes_panel().is_some() {
+                        model.close_notes(cx);
+                    } else {
+                        return false;
+                    }
+                    true
+                });
+                if dismissed {
+                    window.focus(&this.focus, cx);
+                } else {
+                    this.hide(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &RefreshRadar, _, cx| {
                 this.refresh(cx);
@@ -596,15 +942,21 @@ impl Render for MenubarView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(theme.window_radius)
-            .border_1()
-            .border_color(tx::TOKEN_GLASS_BORDER)
-            .bg(tx::TOKEN_BG_BASE)
-            .text_color(tx::TOKEN_TEXT_PRIMARY)
-            .child(self.render_header(cx))
-            .children(show_tabs.then(|| self.render_tab_strip(counts, cx)))
-            .children(self.render_error_banner(cx))
-            .child(self.render_body(counts, cx))
+            .relative()
+            .bg(p.base)
+            .text_color(p.primary)
+            .font_family(".SystemUIFont")
+            .text_size(px(13.))
+            .line_height(relative(1.5))
+            .child(tx::mesh(theme, false))
+            .children(self.render_update(cx))
+            .child(self.render_header(counts, cx))
+            .children(has_accounts.then(|| self.render_profiles(mode, cx)))
+            .children(
+                (has_accounts && mode == ViewMode::Developer)
+                    .then(|| self.render_tab_strip(counts, window, cx)),
+            )
+            .child(self.render_body(mode, cx))
             .child(self.render_footer(cx))
     }
 }
@@ -663,20 +1015,9 @@ mod native {
     /// popup's top-left corner: centered under the status item, just below
     /// the menu bar, clamped to the item's screen visible frame — the
     /// `positionWindow` math from `tray.ts` in AppKit coordinates.
-    ///
-    /// The status item's window is found by class-name enumeration over our
-    /// own process's windows: tray-icon keeps the `NSStatusItem` private,
-    /// but AppKit hosts every status button in a private
-    /// `NSStatusBarWindow` owned by the creating process (ours owns
-    /// exactly one). Its frame wraps the `NSStatusBarButton`, so it
-    /// matches Electron's `tray.getBounds()`.
-    pub(super) fn anchor(window_width: f64) -> Option<NSPoint> {
+    pub(super) fn anchor(cx: &gpui_kit::App, window_width: f64) -> Option<NSPoint> {
         let mtm = MainThreadMarker::new()?;
-        let app = NSApplication::sharedApplication(mtm);
-        let status_window = app
-            .windows()
-            .into_iter()
-            .find(|window| window.class().name() == c"NSStatusBarWindow")?;
+        let status_window = crate::tray::macos::status_window(cx)?;
         let screen = status_window
             .screen()
             .or_else(|| NSScreen::mainScreen(mtm))?;
@@ -1087,7 +1428,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn error_banner_renders_the_poll_error(cx: &mut TestAppContext) {
+    fn footer_reports_the_poll_error(cx: &mut TestAppContext) {
         let (handle, model, _accounts) = shell_window(cx, "banner", |_| {});
         let mut errored = (*canned_snapshot()).clone();
         errored.error = Some("GitLab unreachable".to_string());
@@ -1131,6 +1472,111 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn changing_profiles_preserves_the_developer_tab_and_updates_the_store(
+        cx: &mut TestAppContext,
+    ) {
+        let (handle, model, _) = shell_window(cx, "profiles", |_| {});
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("header-subtitle").label(),
+                Some("2 MRs • 1 pipeline • 1 release • 2 untag")
+            );
+            window.click(1usize, cx);
+            window.click("profile-product-owner", cx);
+            assert!(window.try_find("menubar-tabs").is_none());
+            assert!(window.try_find("po-list").is_some());
+        })
+        .expect("window alive");
+        handle
+            .update(cx, |view, _, _| {
+                assert_eq!(view.config.get().view_mode, ViewMode::ProductOwner);
+            })
+            .expect("window alive");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("profile-product-owner", cx);
+            window.click("profile-developer", cx);
+            assert!(window.try_find("pipeline-row-10").is_some());
+        })
+        .expect("window alive");
+        model.update(cx, |model, _| {
+            assert_eq!(model.interval_restart_requests(), 2)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn update_command_copies_and_resets_the_confirmation(cx: &mut TestAppContext) {
+        let (handle, model, _) = shell_window(cx, "update-copy", |_| {});
+        model.update(cx, |model, cx| {
+            model.apply_update_result(
+                Some(gitlabradar_core::models::UpdateInfo {
+                    version: "0.3.0".into(),
+                    url: "https://github.com/rilcydev/GitLabRadar/releases/tag/v0.3.0".into(),
+                }),
+                cx,
+            );
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("update-info").label(),
+                Some("Update available: v0.3.0")
+            );
+            window.click("copy-update", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("brew upgrade --cask gitlabradar")
+            );
+            assert_eq!(window.find("copy-update").label(), Some("✓ Copied"));
+        })
+        .expect("window alive");
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("copy-update").label(),
+                Some("Copy update command")
+            );
+        })
+        .expect("window alive");
+    }
+
+    #[gpui_kit::test]
+    fn po_filter_dismisses_before_the_popup_and_does_not_reopen_on_profile_change(
+        cx: &mut TestAppContext,
+    ) {
+        let (handle, _, _) = shell_window(cx, "po-dismiss", |config| {
+            config.update(|config| config.view_mode = ViewMode::ProductOwner);
+        });
+        cx.update(|cx| cx.bind_keys([KeyBinding::new("escape", HideMenubar, Some(KEY_CONTEXT))]));
+        handle
+            .update(cx, |view, window, cx| view.show(window, cx))
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("po-project-filter", cx);
+            assert!(window.try_find("po-filter-options").is_some());
+            window.press("escape", cx);
+            assert!(window.try_find("po-filter-options").is_none());
+            window.click("po-project-filter", cx);
+            window.click("po-project-filter", cx);
+            assert!(window.try_find("po-filter-options").is_none());
+            window.click("po-project-filter", cx);
+            window.click("profile-developer", cx);
+            window.click("profile-product-owner", cx);
+            assert!(window.try_find("po-filter-options").is_none());
+        })
+        .unwrap();
+        handle
+            .update(cx, |view, _, _| assert!(view.visible))
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn po_mode_hides_the_tab_strip_and_mounts_the_po_view(cx: &mut TestAppContext) {
         let (handle, _model, _accounts) = shell_window(cx, "po", |config| {
             config.update(|config| config.view_mode = ViewMode::ProductOwner);
@@ -1164,7 +1610,7 @@ mod tests {
                     DEFAULT_MENUBAR_WINDOW_HEIGHT,
                     config,
                     accounts,
-                    model,
+                    model.clone(),
                     window,
                     cx,
                 )
@@ -1173,7 +1619,25 @@ mod tests {
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("menubar-tabs").is_none());
+            assert!(window.try_find("profile-developer").is_none());
             assert!(window.try_find("po-list").is_none());
+            assert_eq!(window.find("header-subtitle").label(), Some("No activity"));
+            assert_eq!(window.find("prefs-link").label(), Some("Preferences"));
+            assert_eq!(window.find("footer-updated").label(), Some("Not connected"));
+        })
+        .expect("window alive");
+        model.update(cx, |model, cx| {
+            let mut settled = RadarSnapshot::empty();
+            settled.loading = false;
+            let untag = canned_untag(&settled);
+            model.apply_snapshots(Arc::new(settled), untag, cx);
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("add-account-btn").label(),
+                Some("Configure GitLab")
+            );
         })
         .expect("window alive");
     }

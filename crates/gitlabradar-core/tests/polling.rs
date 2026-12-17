@@ -597,11 +597,18 @@ async fn spawn_handle_polls_publishes_and_emits_events() {
     let events = handle.events();
 
     // The interval fires immediately at startup (TS start() → refresh()).
-    let first = tokio::time::timeout(Duration::from_secs(10), events.recv())
-        .await
-        .expect("first poll within timeout")
-        .expect("events channel open");
-    assert!(first.is_empty(), "seeding poll emits no events: {first:?}");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        // Either independent feed can finish first.
+        loop {
+            let first = events.recv().await.expect("events channel open");
+            assert!(first.is_empty(), "seeding poll emits no events: {first:?}");
+            if !handle.snapshot().loading {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("first radar poll within timeout");
     assert_eq!(
         handle.snapshot().merge_requests.len(),
         1,
@@ -706,22 +713,15 @@ async fn clear_exclusions_then_refresh_untag_reruns_the_pass() {
 
     let handle = spawn(dir.path().to_path_buf());
 
-    // The very first untag pass settles the tab's loading gate (Task 19:
-    // `UntagSnapshot.loading`, TS `isUntagLoading`), success or failure
-    // alike.
-    let settled = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if !handle.untag_snapshot().loading {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    let events = handle.events();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for _ in 0..2 {
+            events.recv().await.expect("startup update");
         }
     })
-    .await;
-    assert!(
-        settled.is_ok(),
-        "the first untag pass settles the loading gate"
-    );
+    .await
+    .expect("both the radar and Untag must wake the UI");
+    assert!(!handle.untag_snapshot().loading);
     assert_eq!(
         handle.untag_snapshot().excluded_count,
         1,
@@ -743,20 +743,16 @@ async fn clear_exclusions_then_refresh_untag_reruns_the_pass() {
     // The control-triggered pass re-evaluates from scratch: the tagless
     // project is re-auto-excluded (count re-read after the pass, so a
     // wedged pass would never flip this).
+    let before = handle.untag_snapshot();
     handle.refresh_untag();
-    let rerun = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if handle.untag_snapshot().excluded_count == 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert!(
-        rerun.is_ok(),
-        "refresh_untag re-ran the pass and re-excluded the tagless project"
-    );
+    let batch = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("Untag refresh wakes the UI without waiting for the hourly radar poll")
+        .expect("events channel open");
+    assert!(batch.is_empty());
+    let after = handle.untag_snapshot();
+    assert!(!Arc::ptr_eq(&before, &after));
+    assert_eq!(after.excluded_count, 1, "tagless project re-excluded");
     handle.stop();
 }
 
@@ -774,4 +770,19 @@ fn snapshot_starts_loading_until_the_first_poll_publishes() {
 
     let snapshot = futures::executor::block_on(engine.refresh_once());
     assert!(!snapshot.loading);
+}
+
+#[tokio::test]
+async fn empty_untag_scan_stops_loading_without_accounts_or_watched_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(AccountsStore::with_keychain(dir.path()).unwrap());
+    let config = Arc::new(ConfigStore::load(dir.path()).unwrap());
+    let engine = PollingEngine::new(accounts, config, NotifyState::default());
+    assert!(engine.untag_snapshot().loading);
+    assert!(!engine.refresh_untag_once().await.loading);
+
+    let with_account = fixture(&[]).await;
+    let scan = with_account.engine.refresh_untag_once().await;
+    assert!(!scan.loading);
+    assert!(scan.untag_projects.is_empty());
 }

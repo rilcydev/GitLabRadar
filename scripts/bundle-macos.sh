@@ -27,16 +27,13 @@ DMG="dist/GitLabRadar-${VERSION}.dmg"
 echo "==> Building gitlabradar ${VERSION} (release)..."
 cargo build --release -p gitlabradar
 
-echo "==> Generating icons (tray glyphs + app.icns)..."
-node scripts/generate-icons-rs.mjs
-
 echo "==> Assembling ${APP}..."
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/gitlabradar "$APP/Contents/MacOS/gitlabradar"
 chmod 755 "$APP/Contents/MacOS/gitlabradar"
 sed "s/@VERSION@/${VERSION}/g" packaging/Info.plist > "$APP/Contents/Info.plist"
-cp assets/icons/app.icns "$APP/Contents/Resources/app.icns"
+cp assets/icons/icon.icns "$APP/Contents/Resources/app.icns"
 
 echo "==> Ad-hoc code signing..."
 codesign --force --deep -s - "$APP"
@@ -55,21 +52,35 @@ fi
 
 echo "==> Building DMG..."
 rm -f "$DMG"
-if command -v create-dmg >/dev/null 2>&1; then
-  if ! create-dmg \
-    --volname "GitLabRadar" \
-    --volicon assets/icons/app.icns \
-    --window-pos 200 120 --window-size 660 400 \
-    --icon-size 128 --icon "GitLabRadar.app" 160 200 \
-    --app-drop-link 480 200 \
-    "$DMG" "$APP"; then
-    echo "    create-dmg failed — falling back to hdiutil"
-    hdiutil create -volname GitLabRadar -srcfolder "$APP" -ov -format UDZO "$DMG"
-  fi
+if command -v create-dmg >/dev/null 2>&1 && create-dmg \
+  --volname "GitLabRadar" \
+  --volicon assets/icons/icon.icns \
+  --window-pos 200 120 --window-size 660 400 \
+  --icon-size 128 --icon "GitLabRadar.app" 160 200 \
+  --app-drop-link 480 200 \
+  "$DMG" "$APP"; then
+  echo "    Created with create-dmg"
 else
-  echo "    create-dmg not installed (brew install create-dmg for a fancier"
-  echo "    layout) — using hdiutil"
-  hdiutil create -volname GitLabRadar -srcfolder "$APP" -ov -format UDZO "$DMG"
+  echo "    Using hdiutil with Finder's default layout"
+  work=$(mktemp -d)
+  cleanup() {
+    if [ -d "$work/volume" ]; then
+      rmdir "$work/volume"
+    fi
+    rm -f "$work/writable.dmg"
+    rmdir "$work"
+  }
+  trap cleanup EXIT
+  # The custom icon flag must be set on the mounted volume, not the source folder.
+  hdiutil create -volname GitLabRadar -srcfolder "$APP" -fs HFS+ -format UDRW "$work/writable.dmg"
+  (
+    hdiutil attach -nobrowse -mountpoint "$work/volume" "$work/writable.dmg"
+    trap 'hdiutil detach "$work/volume"' EXIT
+    cp assets/icons/icon.icns "$work/volume/.VolumeIcon.icns"
+    ln -s /Applications "$work/volume/Applications"
+    SetFile -a C "$work/volume"
+  )
+  hdiutil convert "$work/writable.dmg" -ov -format UDZO -o "$DMG"
 fi
 
 echo ""

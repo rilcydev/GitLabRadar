@@ -157,7 +157,7 @@ fn window_state_tolerates_missing_config_and_malformed_input() {
     fs::write(dir.path().join("window-state.json"), "{not json").unwrap();
     migrate_if_needed(dir.path()).unwrap();
     let config = ConfigStore::load(dir.path()).unwrap();
-    assert_eq!(config.get().menubar_window_width, 420.0);
-    assert_eq!(config.get().menubar_window_height, 560.0);
+    assert_eq!(config.get().menubar_window_width, 500.0);
+    assert_eq!(config.get().menubar_window_height, 650.0);
     assert!(dir.path().join(MARKER).exists());
 }

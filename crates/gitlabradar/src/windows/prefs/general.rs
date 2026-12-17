@@ -35,16 +35,20 @@ use std::sync::Arc;
 
 use crate::state::{RadarModel, UpdateStatus};
 use crate::windows::apply_theme;
-use crate::windows::prefs::{form_group, page_header, section_title};
+use crate::windows::prefs::{
+    form_group, knob_shadow, page_header, primary_button, secondary_button, section_title,
+    PrimarySize,
+};
+use crate::windows::theme_exact as tx;
 use gitlabradar_core::models::{NotificationConfig, Theme as CoreTheme, ViewMode};
 use gitlabradar_core::store::ConfigStore;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{IndexPath, Theme};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _, WeakEntity, Window,
+    div, px, white, AnyElement, AppContext as _, Context, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
 };
 
 /// Select option tables — exact TSX `<option>` pairs (value, label).
@@ -163,10 +167,15 @@ impl GeneralPageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme = config.get().theme;
-        let config_view_mode = config.get().view_mode;
-        let interval = config.get().refresh_interval;
-        let age = config.get().failed_pipeline_max_age;
+        let (theme, config_view_mode, interval, age) = {
+            let config = config.get();
+            (
+                config.theme,
+                config.view_mode,
+                config.refresh_interval,
+                config.failed_pipeline_max_age,
+            )
+        };
 
         let build =
             |labels: Vec<String>, selected: usize, window: &mut Window, cx: &mut Context<Self>| {
@@ -236,6 +245,23 @@ impl GeneralPageView {
             }
         })
         .detach();
+        // Only the profile is also writable from the popup. Compare the
+        // committed value, not the highlighted row in an open menu.
+        cx.observe_in(&model, window, |this, _, window, cx| {
+            let ix = option_ix(
+                &VIEW_MODE_OPTIONS,
+                view_mode_ts_key(this.config.get().view_mode),
+            );
+            let select = &this.view_mode_select;
+            if select.read(cx).selected_value().map(String::as_str) != Some(VIEW_MODE_OPTIONS[ix].1)
+            {
+                select.update(cx, |state, cx| {
+                    state.set_selected_index(Some(IndexPath::default().row(ix)), window, cx);
+                });
+            }
+            cx.notify();
+        })
+        .detach();
 
         Self {
             config,
@@ -282,10 +308,10 @@ impl GeneralPageView {
 
     fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
         self.config.update(|config| config.view_mode = mode);
-        // TS CONFIG_SET: viewMode restarts the polling service like the
-        // interval does (the next pass re-reads both settings).
-        self.model.update(cx, |model, _| model.restart_interval());
-        cx.notify();
+        self.model.update(cx, |model, cx| {
+            model.restart_interval();
+            cx.notify();
+        });
     }
 
     fn set_refresh_interval(&mut self, interval: i64, cx: &mut Context<Self>) {
@@ -331,49 +357,97 @@ impl GeneralPageView {
         cx.notify();
     }
 
-    /// One settings-card row: label + description on the left, a `Switch` on
-    /// the right (TSX `styles.toggleRow`).
+    /// One settings-card row: label + description on the left, the original
+    /// 48×28 gradient toggle on the right (TSX `styles.toggleRow`/`toggle`).
     fn toggle_row(
-        label: &str,
-        desc: &str,
+        (label, desc): (&'static str, &'static str),
         checked: bool,
-        id: &str,
+        id: &'static str,
+        first: bool,
         theme: &Theme,
         page: &WeakEntity<Self>,
         apply: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
-    ) -> gpui_kit::AnyElement {
+    ) -> AnyElement {
+        let p = tx::palette(theme);
         let weak = page.clone();
-        div()
+        let mut row = div()
             .id(SharedString::from(format!("{id}-row")))
             .flex()
             .items_center()
             .justify_between()
-            .px_3()
-            .py_2()
-            .child(
-                div()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(label.to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.colors.muted_foreground)
-                            .child(desc.to_string()),
-                    ),
-            )
-            .child(
-                Switch::new(SharedString::from(id))
-                    .checked(checked)
-                    .on_change(move |checked: &bool, _window, cx| {
-                        let _ = weak.update(cx, |page, cx| apply(page, *checked, cx));
-                    })
-                    .accessibility_label(label.to_string()),
-            )
-            .into_any_element()
+            .px(px(16.0))
+            .py(px(16.0))
+            .rounded(px(tx::RADIUS_MD))
+            .hover(|s| s.bg(p.prefs_card_hover));
+        if !first {
+            row = row.border_t_1().border_color(p.border);
+        }
+        row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .mb(px(2.0))
+                        .text_size(px(14.0))
+                        .line_height(px(17.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.primary)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .line_height(px(15.0))
+                        .text_color(p.tertiary)
+                        .child(desc),
+                ),
+        )
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .role(Role::Switch)
+                .aria_label(label)
+                .relative()
+                .w(px(48.0))
+                .h(px(28.0))
+                .flex_shrink_0()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .rounded(px(28.0))
+                        .when(checked, |s| {
+                            s.bg(tx::gradient_purple()).shadow(vec![tx::shadow(
+                                0.0,
+                                16.0,
+                                tx::TOKEN_ACCENT_PURPLE_GLOW,
+                            )])
+                        })
+                        .when(!checked, |s| {
+                            s.bg(p.input).border_1().border_color(p.border)
+                        }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.0))
+                        .left(px(if checked { 22.0 } else { 2.0 }))
+                        .size(px(22.0))
+                        .rounded_full()
+                        .bg(white())
+                        .shadow(knob_shadow()),
+                )
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |page, cx| apply(page, !checked, cx));
+                }),
+        )
+        .into_any_element()
     }
 }
 
@@ -411,7 +485,6 @@ fn view_mode_from_ts_key(key: &str) -> ViewMode {
 
 impl Render for GeneralPageView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx);
         let page = cx.entity().downgrade();
         let config = self.config.get();
         let launch_at_startup = config.launch_at_startup;
@@ -419,6 +492,7 @@ impl Render for GeneralPageView {
         let show_unassigned_mrs = config.show_unassigned_mrs;
         let show_commented_mrs = config.show_commented_mrs;
         let notifications = config.notifications.clone();
+        drop(config);
         let update_status = self.model.read(cx).update_status().clone();
         // The notice line (Task 22): the check button's rendered result —
         // nothing before the first check, then up-to-date or the release.
@@ -428,22 +502,198 @@ impl Render for GeneralPageView {
             UpdateStatus::Available(info) => Some(format!("Update available: v{}", info.version)),
         };
 
-        let card = |children: Vec<gpui_kit::AnyElement>| {
+        let theme = Theme::global(cx);
+        let p = tx::palette(theme);
+        let styled_select = |state: &Entity<SelectState<Vec<String>>>, id: &'static str| {
+            Select::new(state)
+                .id(id)
+                .appearance(false)
+                .w_full()
+                .h(px(44.0))
+                .px(px(16.0))
+                .py(px(12.0))
+                .rounded(px(tx::RADIUS_MD))
+                .bg(p.input)
+                .border_1()
+                .border_color(p.border)
+                .font_family("Arial")
+                .text_size(px(14.0))
+                .line_height(px(16.0))
+                .text_color(p.primary)
+        };
+
+        let card = |children: Vec<AnyElement>| {
             div()
                 .w_full()
-                .rounded_md()
+                .rounded(px(tx::RADIUS_LG))
                 .border_1()
-                .border_color(theme.colors.border)
-                .bg(theme.colors.popover)
-                .overflow_hidden()
+                .border_color(p.border)
+                .bg(p.prefs_card)
+                .p(px(8.0))
                 .children(children)
+                .into_any_element()
         };
+
+        let application_rows = {
+            let mut rows = vec![Self::toggle_row(
+                (
+                    "Launch at startup",
+                    "Open GitLabRadar automatically when macOS starts",
+                ),
+                launch_at_startup,
+                "toggle-launch-at-startup",
+                true,
+                theme,
+                &page,
+                |page, checked, cx| page.set_launch_at_startup(checked, cx),
+            )];
+            if let Some(error) = launch_error {
+                // Inline failure surfacing (Task 22): the toggle kept
+                // its previous position, the reason shows under it.
+                rows.push(
+                    div()
+                        .id("launch-at-startup-error")
+                        .test_support()
+                        .px(px(16.0))
+                        .pb(px(12.0))
+                        .text_size(px(11.0))
+                        .line_height(px(15.0))
+                        .text_color(tx::TOKEN_ACCENT_RED)
+                        .child(format!("Could not update the login item: {error}"))
+                        .into_any_element(),
+                );
+            }
+            rows
+        };
+
+        let mut notification_rows: Vec<AnyElement> = NotifKey::copy_rows()
+            .into_iter()
+            .enumerate()
+            .map(|(ix, key)| {
+                Self::toggle_row(
+                    key.copy(),
+                    key.get(&notifications),
+                    key.key(),
+                    ix == 0,
+                    theme,
+                    &page,
+                    move |page, checked, cx| page.set_notification(key, checked, cx),
+                )
+            })
+            .collect();
+        let weak_test = page.clone();
+        notification_rows.push(
+            div()
+                .id("send-test-notification-row")
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(16.0))
+                .py(px(16.0))
+                .rounded(px(tx::RADIUS_MD))
+                .border_t_1()
+                .border_color(p.border)
+                .hover(|s| s.bg(p.prefs_card_hover))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .mb(px(2.0))
+                                .text_size(px(14.0))
+                                .line_height(px(17.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.primary)
+                                .child("Test notifications"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .line_height(px(15.0))
+                                .text_color(p.tertiary)
+                                .child(
+                                    "Send a sample notification to check that macOS delivers them",
+                                ),
+                        ),
+                )
+                .child(primary_button(
+                    "send-test-notification-btn",
+                    "Send a test notification",
+                    PrimarySize::Compact,
+                    true,
+                    theme,
+                    move |_, _, cx| {
+                        let _ = weak_test.update(cx, |page, cx| page.send_test_notification(cx));
+                    },
+                ))
+                .into_any_element(),
+        );
+
+        let mut update_rows: Vec<AnyElement> = vec![{
+            let weak = page.clone();
+            div()
+                .id("check-updates-row")
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(16.0))
+                .py(px(16.0))
+                .rounded(px(tx::RADIUS_MD))
+                .hover(|s| s.bg(p.prefs_card_hover))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .mb(px(2.0))
+                                .text_size(px(14.0))
+                                .line_height(px(17.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.primary)
+                                .child("Updates"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .line_height(px(15.0))
+                                .text_color(p.tertiary)
+                                .child("Check GitHub for a newer release"),
+                        ),
+                )
+                .child(secondary_button(
+                    "check-updates-btn",
+                    "Check for updates",
+                    theme,
+                    move |_, _, cx| {
+                        let _ = weak.update(cx, |page, cx| page.request_update_check(cx));
+                    },
+                ))
+                .into_any_element()
+        }];
+        if let Some(text) = update_notice {
+            update_rows.push(
+                div()
+                    .id("update-notice")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .px(px(16.0))
+                    .pb(px(14.0))
+                    .text_size(px(12.0))
+                    .line_height(px(15.0))
+                    .text_color(p.secondary)
+                    .child(text)
+                    .into_any_element(),
+            );
+        }
 
         div()
             .id("prefs-general")
-            .size_full()
-            .p_4()
-            .max_w(px(640.0))
+            .w_full()
+            .max_w(px(480.0))
+            .flex()
+            .flex_col()
             .child(page_header(
                 "Settings",
                 "Customize GitLabRadar's behavior according to your preferences.",
@@ -451,50 +701,12 @@ impl Render for GeneralPageView {
             ))
             // ---- Application -------------------------------------------
             .child(section_title("Application", theme))
-            .child(card({
-                let mut rows = vec![Self::toggle_row(
-                    "Launch at startup",
-                    "Open GitLabRadar automatically when macOS starts",
-                    launch_at_startup,
-                    "toggle-launch-at-startup",
-                    theme,
-                    &page,
-                    |page, checked, cx| page.set_launch_at_startup(checked, cx),
-                )];
-                if let Some(error) = launch_error {
-                    // Inline failure surfacing (Task 22): the toggle kept
-                    // its previous position, the reason shows under it.
-                    rows.push(
-                        div()
-                            .id("launch-at-startup-error")
-                            .test_support()
-                            .px_3()
-                            .pb_2()
-                            .text_size(px(11.0))
-                            .text_color(theme.colors.red)
-                            .child(format!("Could not update the login item: {error}"))
-                            .into_any_element(),
-                    );
-                }
-                rows
-            }))
-            // ---- Appearance (brief-added; TS config supports it) -------
-            .child(section_title("Appearance", theme))
-            .child(form_group(
-                "Theme",
-                Select::new(&self.theme_select)
-                    .id("select-theme")
-                    .into_any_element(),
-                None,
-                theme,
-            ))
+            .child(card(application_rows))
             // ---- View mode ---------------------------------------------
             .child(section_title("View mode", theme))
             .child(form_group(
                 "Interface mode",
-                Select::new(&self.view_mode_select)
-                    .id("select-view-mode")
-                    .into_any_element(),
+                styled_select(&self.view_mode_select, "select-view-mode").into_any_element(),
                 Some(
                     "Developer: classic view with MRs, Pipelines and Releases. Product Owner: \
                      release-focused view grouped by project with deployment status.",
@@ -505,9 +717,7 @@ impl Render for GeneralPageView {
             .child(section_title("Refresh", theme))
             .child(form_group(
                 "Update interval",
-                Select::new(&self.interval_select)
-                    .id("select-refresh-interval")
-                    .into_any_element(),
+                styled_select(&self.interval_select, "select-refresh-interval").into_any_element(),
                 None,
                 theme,
             ))
@@ -515,9 +725,7 @@ impl Render for GeneralPageView {
             .child(section_title("Pipelines", theme))
             .child(form_group(
                 "Hide failed pipelines after",
-                Select::new(&self.age_select)
-                    .id("select-failed-pipeline-age")
-                    .into_any_element(),
+                styled_select(&self.age_select, "select-failed-pipeline-age").into_any_element(),
                 Some("Older failed pipelines will not be displayed"),
                 theme,
             ))
@@ -525,19 +733,22 @@ impl Render for GeneralPageView {
             .child(section_title("Merge Requests", theme))
             .child(card(vec![
                 Self::toggle_row(
-                    "MRs without reviewer",
-                    "Show MRs awaiting review without an assigned reviewer",
+                    (
+                        "MRs without reviewer",
+                        "Show MRs awaiting review without an assigned reviewer",
+                    ),
                     show_unassigned_mrs,
                     "toggle-show-unassigned-mrs",
+                    true,
                     theme,
                     &page,
                     |page, checked, cx| page.set_show_unassigned_mrs(checked, cx),
                 ),
                 Self::toggle_row(
-                    "Commented MRs",
-                    "Show open MRs you have commented on",
+                    ("Commented MRs", "Show open MRs you have commented on"),
                     show_commented_mrs,
                     "toggle-show-commented-mrs",
+                    false,
                     theme,
                     &page,
                     |page, checked, cx| page.set_show_commented_mrs(checked, cx),
@@ -545,108 +756,19 @@ impl Render for GeneralPageView {
             ]))
             // ---- Notifications -----------------------------------------
             .child(section_title("Notifications", theme))
-            .child(card(
-                NotifKey::copy_rows()
-                    .into_iter()
-                    .map(|key| {
-                        let (label, desc) = key.copy();
-                        Self::toggle_row(
-                            label,
-                            desc,
-                            key.get(&notifications),
-                            key.key(),
-                            theme,
-                            &page,
-                            move |page, checked, cx| page.set_notification(key, checked, cx),
-                        )
-                    })
-                    .chain(std::iter::once({
-                        let weak = page.clone();
-                        div()
-                            .id("send-test-notification-row")
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_2()
-                            .child(
-                                div()
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("Test notifications"),
-                                    )
-                                    .child(div().text_size(px(11.0)).child(
-                                        "Send a sample notification to check that \
-                                                 macOS delivers them",
-                                    )),
-                            )
-                            .child(
-                                Button::new("send-test-notification-btn")
-                                    .label("Send a test notification")
-                                    .primary()
-                                    .on_click(move |_, _, cx| {
-                                        let _ = weak
-                                            .update(cx, |page, cx| page.send_test_notification(cx));
-                                    }),
-                            )
-                            .into_any_element()
-                    }))
-                    .collect(),
+            .child(card(notification_rows))
+            // ---- Appearance (brief-added; TS config supports it) -------
+            .child(section_title("Appearance", theme))
+            .child(form_group(
+                "Theme",
+                styled_select(&self.theme_select, "select-theme").into_any_element(),
+                Some("System follows your macOS appearance; changes apply immediately."),
+                theme,
             ))
             // ---- Updates (brief-added; TS has the update banner in the
             // menubar window and the APP_GET_AVAILABLE_UPDATE handler) ----
             .child(section_title("Updates", theme))
-            .child(card(vec![
-                {
-                    let weak = page.clone();
-                    div()
-                        .id("check-updates-row")
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px_3()
-                        .py_2()
-                        .child(
-                            div()
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child("Updates"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .child("Check GitHub for a newer release"),
-                                ),
-                        )
-                        .child(
-                            Button::new("check-updates-btn")
-                                .label("Check for updates")
-                                .on_click(move |_, _, cx| {
-                                    let _ =
-                                        weak.update(cx, |page, cx| page.request_update_check(cx));
-                                }),
-                        )
-                        .into_any_element()
-                },
-                update_notice
-                    .map(|text| {
-                        div()
-                            .id("update-notice")
-                            .test_support()
-                            .px_3()
-                            .pb_2()
-                            .text_size(px(12.0))
-                            .text_color(theme.colors.muted_foreground)
-                            .child(text)
-                            .into_any_element()
-                    })
-                    .unwrap_or_else(|| div().into_any_element()),
-            ]))
-            .into_element()
+            .child(card(update_rows))
     }
 }
 
@@ -791,6 +913,37 @@ mod tests {
         assert!(!config.notifications.new_mr_assigned);
         assert!(!config.notifications.pipeline_failed);
         assert!(!config.notifications.mr_approved);
+    }
+
+    #[gpui_kit::test]
+    fn polling_does_not_reset_an_unconfirmed_keyboard_choice(cx: &mut TestAppContext) {
+        let (window, dir, model, _) = open(cx, "keyboard");
+        cx.update_window(window.into(), |root, window, cx| {
+            window.render_frame(cx);
+            let host = root.downcast::<GeneralHost>().unwrap();
+            let select = host.read(cx).page.read(cx).view_mode_select.clone();
+            select.update(cx, |state, cx| state.focus(window, cx));
+            window.press("down", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.press("down", cx))
+            .unwrap();
+        model.update(cx, |_, cx| cx.notify());
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            ConfigStore::load(&dir).unwrap().get().view_mode,
+            ViewMode::Developer
+        );
+        cx.update_window(window.into(), |_, window, cx| window.press("enter", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            ConfigStore::load(&dir).unwrap().get().view_mode,
+            ViewMode::ProductOwner
+        );
     }
 
     /// Interval change persists AND dispatches a cadence restart (spy: the

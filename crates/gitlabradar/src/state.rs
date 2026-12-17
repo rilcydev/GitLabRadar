@@ -17,7 +17,8 @@ use gitlabradar_core::notifications::RadarEvent;
 use gitlabradar_core::polling::{calculate_status, PollingHandle, RadarSnapshot, UntagSnapshot};
 use gitlabradar_core::store::{AccountsStore, ConfigStore};
 use gitlabradar_core::update::{check_for_update, fetch_latest_release, GitHubRelease};
-use gpui_kit::{Context, Entity, FocusHandle, Global, Window};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::{AppContext as _, Context, Entity, Global, Window};
 
 use crate::autolaunch::LoginItem;
 use crate::notify;
@@ -182,8 +183,7 @@ pub enum PickerStatus {
     ItemError,
 }
 
-/// Open member picker (TSX `DropdownState`, minus the viewport coordinates
-/// — the picker renders inline under the owning row's action buttons).
+/// Open member picker, anchored to the owning row's action button.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemberPicker {
     pub mr_id: i64,
@@ -192,12 +192,7 @@ pub struct MemberPicker {
     pub account_id: String,
     pub action: MemberAction,
     pub status: PickerStatus,
-    /// Client-side search filter (TSX `query`), edited through the search
-    /// field's key handling.
-    pub query: String,
-    /// Focus handle of the search field, created at open (and focused) so
-    /// keystrokes land in the filter without a click first (TSX `autoFocus`).
-    pub focus: FocusHandle,
+    pub search: Entity<InputState>,
 }
 
 /// Page size of the Product Owner "Load more releases" fetches
@@ -387,10 +382,11 @@ impl RadarModel {
         self.po_filter_open
     }
 
-    /// Opens/closes the PO filter dropdown's option list.
-    pub fn toggle_po_filter_open(&mut self, cx: &mut Context<Self>) {
-        self.po_filter_open = !self.po_filter_open;
-        cx.notify();
+    pub fn set_po_filter_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.po_filter_open != open {
+            self.po_filter_open = open;
+            cx.notify();
+        }
     }
 
     /// Selects the PO project filter (TSX `<select>` `onChange`); picking an
@@ -765,8 +761,13 @@ impl RadarModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search members..."));
+        cx.subscribe(&search, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         self.member_picker = Some(MemberPicker {
             mr_id: mr.id,
             project_id: mr.project_id,
@@ -774,8 +775,7 @@ impl RadarModel {
             account_id: mr.account_id.clone(),
             action,
             status: PickerStatus::Loading,
-            query: String::new(),
-            focus,
+            search: search.clone(),
         });
         cx.notify();
         let (project_id, mr_iid) = (mr.project_id, mr.iid);
@@ -799,27 +799,22 @@ impl RadarModel {
         GITLAB_RUNTIME.spawn(async move {
             let _ = tx.send(client.project_members(project_id).await).await;
         });
-        cx.spawn(async move |model, cx| {
+        cx.spawn_in(window, async move |model, cx| {
             let Ok(members) = rx.recv().await else {
                 return;
             };
-            let _ = model.update(cx, |model, cx| {
-                if let Some(picker) = &mut model.member_picker {
-                    if picker.project_id == project_id
-                        && picker.mr_iid == mr_iid
-                        && picker.action == action
-                    {
-                        picker.status = if members.is_empty() {
-                            PickerStatus::Empty
-                        } else {
-                            PickerStatus::Loaded(members)
-                        };
-                    }
-                }
-                if let Some(picker) = &model.member_picker {
-                    if matches!(picker.status, PickerStatus::Empty) {
-                        schedule_member_picker_close(project_id, mr_iid, action, cx);
-                    }
+            let _ = model.update_in(cx, |model, window, cx| {
+                // A close and reopen on the same row starts a different search.
+                let Some(picker) = model.member_picker.as_mut().filter(|p| p.search == search)
+                else {
+                    return;
+                };
+                if members.is_empty() {
+                    picker.status = PickerStatus::Empty;
+                    schedule_member_picker_close(project_id, mr_iid, action, cx);
+                } else {
+                    picker.status = PickerStatus::Loaded(members);
+                    search.update(cx, |input, cx| input.focus(window, cx));
                 }
                 cx.notify();
             });
@@ -834,23 +829,6 @@ impl RadarModel {
         }
     }
 
-    /// Search-field edits (TSX `query` state): text in (one character per
-    /// keystroke), or backspace. The member list filters client-side at
-    /// render time.
-    pub fn push_member_query(&mut self, text: &str, cx: &mut Context<Self>) {
-        if let Some(picker) = &mut self.member_picker {
-            picker.query.push_str(text);
-            cx.notify();
-        }
-    }
-
-    pub fn backspace_member_query(&mut self, cx: &mut Context<Self>) {
-        if let Some(picker) = &mut self.member_picker {
-            picker.query.pop();
-            cx.notify();
-        }
-    }
-
     /// Open comments panel, if any.
     pub fn notes_panel(&self) -> Option<&NotesPanel> {
         self.notes_panel.as_ref()
@@ -859,11 +837,6 @@ impl RadarModel {
     /// Open member picker, if any.
     pub fn member_picker(&self) -> Option<&MemberPicker> {
         self.member_picker.as_ref()
-    }
-
-    /// The search field's focus handle while the picker is open.
-    pub fn picker_focus(&self) -> Option<&FocusHandle> {
-        self.member_picker.as_ref().map(|picker| &picker.focus)
     }
 
     /// Whether the row's assign/reviewer button flashes "Done" (TSX
@@ -1113,6 +1086,17 @@ impl RadarModel {
         untag: Arc<UntagSnapshot>,
         cx: &mut Context<Self>,
     ) {
+        // A scan of untagged commits also wakes the model. Only a radar
+        // refresh changes the MR and release lists, not that scan or a
+        // local tray-status recalculation.
+        if self.snapshot.last_updated != snapshot.last_updated
+            || self.snapshot.loading != snapshot.loading
+        {
+            self.done_actions.clear();
+            self.po_cache.extra.clear();
+            self.po_cache.exhausted.clear();
+            // The page counter deliberately survives (see `PoCache::page`).
+        }
         self.snapshot = snapshot;
         // TSX resets `expandedIndices` when `data.untagProjects` gets a new
         // array — which happens exactly when a fresh untag publish lands,
@@ -1122,14 +1106,6 @@ impl RadarModel {
             self.untag_expanded.clear();
         }
         self.untag = untag;
-        // TSX clears `doneActions` on every `data.mergeRequests` change.
-        self.done_actions.clear();
-        // TSX POView effect on `data.releases`: any data refresh discards the
-        // "Load more" extra pages and the exhaustion marks (the visible list
-        // rebuilds purely from the snapshot). The page counter deliberately
-        // survives — the preserved vanilla quirk (see [`PoCache::page`]).
-        self.po_cache.extra.clear();
-        self.po_cache.exhausted.clear();
         cx.notify();
     }
 

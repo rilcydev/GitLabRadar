@@ -36,15 +36,15 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gitlabradar_core::models::{DeploymentStatus, Release};
-use gitlabradar_core::store::ConfigStore;
+use gitlabradar_core::store::{AccountsStore, ConfigStore};
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    div, px, relative, white, AnyElement, App, Div, Entity, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, InteractiveText, IntoElement, ParentElement as _, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
+    div, px, white, AnyElement, App, Entity, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, InteractiveText, IntoElement, MouseButton, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
 };
 
-use super::fmt;
+use super::{fmt, tabs};
 use crate::state::RadarModel;
 use crate::windows::theme_exact as tx;
 
@@ -237,12 +237,22 @@ fn parse_markdown(text: &str) -> Vec<MdLine> {
 
 // ---- view ----------------------------------------------------------------
 
-use gitlabradar_core::store::AccountsStore;
+/// Original SVGs (POReleaseRow.tsx / POView.module.css), passed to
+/// [`tx::icon`].
+const DEPLOYMENT_SUCCESS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 1 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0z"/></svg>"#;
+const DEPLOYMENT_RUNNING_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="20" stroke-dashoffset="10"/></svg>"##;
+const DEPLOYMENT_FAILED_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06z"/></svg>"#;
+const DEPLOYMENT_CREATED_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/></svg>"#;
+const DEPLOYMENT_CANCELED_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0zM5.5 5.5h5v5h-5v-5z"/></svg>"#;
+/// POReleaseRow's "not deployed" icon: a BARE circle outline (ReleasesTab's
+/// has an extra plus-sign path).
+const NOT_DEPLOYED_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zM0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8z"/></svg>"#;
+/// `.poFilter select` background-image chevron.
+const CHEVRON_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><path fill="#888" d="M6 8L1 3h10z"/></svg>"##;
 
-/// Deployment badge colors — POView.module.css's own copy (identical values
-/// to ReleasesTab.module.css's, which the developer tab renders from its
-/// own private helper): success/running/failed/created tinted, `canceled`
-/// has NO rule and falls back to the unstyled base badge.
+/// Deployment badge colors — POView.module.css's own copy: tinted
+/// success/running/failed/created, `canceled` falls back to the unstyled
+/// base badge.
 fn badge_colors(status: DeploymentStatus) -> Option<(Hsla, Hsla, Hsla)> {
     match status {
         DeploymentStatus::Success => Some((
@@ -269,16 +279,14 @@ fn badge_colors(status: DeploymentStatus) -> Option<(Hsla, Hsla, Hsla)> {
     }
 }
 
-/// The badge's leading glyph (POReleaseRow.tsx `DEPLOYMENT_ICONS`: check /
-/// dashed circle / cross / dot / boxed square), the same glyph stand-ins
-/// the developer tab uses until Task 23 wires real icons.
-fn icon_glyph(status: DeploymentStatus) -> &'static str {
+/// The status badge's original 16px glyph.
+fn deployment_icon(status: DeploymentStatus) -> &'static [u8] {
     match status {
-        DeploymentStatus::Success => "✓",
-        DeploymentStatus::Running => "◌",
-        DeploymentStatus::Failed => "✕",
-        DeploymentStatus::Created => "●",
-        DeploymentStatus::Canceled => "▫",
+        DeploymentStatus::Success => DEPLOYMENT_SUCCESS_SVG,
+        DeploymentStatus::Running => DEPLOYMENT_RUNNING_SVG,
+        DeploymentStatus::Failed => DEPLOYMENT_FAILED_SVG,
+        DeploymentStatus::Created => DEPLOYMENT_CREATED_SVG,
+        DeploymentStatus::Canceled => DEPLOYMENT_CANCELED_SVG,
     }
 }
 
@@ -298,7 +306,7 @@ fn released_at(release: &Release) -> Option<jiff::Timestamp> {
 /// — unlike the developer tab's unsorted grouping). The project id rides
 /// along (`if (release.projectId)` — 0 is falsy in the TS, so a 0 id keeps
 /// the previous value and disables "Load more").
-fn group_by_project<'a>(releases: &[&'a Release]) -> Vec<(&'a str, i64, Vec<&'a Release>)> {
+fn group_by_project(releases: &[Release]) -> Vec<(&str, i64, Vec<&Release>)> {
     let mut groups: Vec<(&str, i64, Vec<&Release>)> = Vec::new();
     for release in releases {
         let key = if !release.project_path.is_empty() {
@@ -322,235 +330,148 @@ fn group_by_project<'a>(releases: &[&'a Release]) -> Vec<(&'a str, i64, Vec<&'a 
     groups
 }
 
-/// TSX loading state (`po-loading`, POView.module.css "LOADING STATE" —
-/// duplicated per-tab like ReleasesTab's own copy; the spinner's purple
-/// top border → accent-purple arc overlay here).
-fn loading_state(_theme: &Theme) -> AnyElement {
-    // CSS-only: 0.8s linear loading-spin animation.
-    div()
-        .id("po-loading")
-        .test_support()
-        .aria_label("Loading releases...")
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .py(px(48.0))
-        .px(px(24.0))
-        .child(
-            div()
-                .relative()
-                .size(px(40.0))
-                .mb(px(16.0))
-                .child(
-                    div()
-                        .size(px(40.0))
-                        .rounded_full()
-                        .border_3()
-                        .border_color(tx::TOKEN_GLASS_BORDER),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(0.0))
-                        .left(px(10.0))
-                        .w(px(20.0))
-                        .h(px(3.0))
-                        .bg(tx::TOKEN_ACCENT_PURPLE),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(14.0))
-                .text_color(tx::TOKEN_TEXT_SECONDARY)
-                .child("Loading releases..."),
-        )
-        .into_any_element()
-}
-
-/// TSX `EmptyState` (`po-empty`): copy varies by `hasWatchedProjects`
-/// (config `watchedProjectIds` non-empty). The action button keeps its TSX
-/// `api.app.showPreferences()` role — the click opens (or focuses) the
-/// preferences window.
-fn empty_state(watched: bool, _theme: &Theme) -> AnyElement {
-    let (title, message, action) = if watched {
-        (
-            "No releases yet",
-            "Your followed projects don't have any releases yet, or none have been fetched.",
-            "Manage projects",
-        )
-    } else {
-        (
-            "No projects configured",
-            "Add projects in Preferences → Projects to see their releases here.",
-            "Configure projects",
-        )
-    };
-    div()
-        .id("po-empty")
-        .test_support()
-        .aria_label(title)
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .py(px(48.0))
-        .px(px(24.0))
-        .child(
-            // SECTION_ICON: the download-tray arrow (index.html:3417,
-            // shared with the section header's own icon) → glyph stand-in.
-            div()
-                .size(px(80.0))
-                .mb(px(20.0))
-                .rounded_full()
-                .bg(tx::TOKEN_BG_CARD)
-                .border_1()
-                .border_color(tx::TOKEN_GLASS_BORDER)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(32.0))
-                .text_color(tx::TOKEN_TEXT_TERTIARY)
-                .child("↓"),
-        )
-        .child(
-            div()
-                .text_size(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tx::TOKEN_TEXT_PRIMARY)
-                .mb(px(8.0))
-                .child(title),
-        )
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(tx::TOKEN_TEXT_SECONDARY)
-                .mb(px(24.0))
-                .max_w(px(260.0))
-                .line_height(relative(1.5))
-                .child(message),
-        )
-        .child(
-            div()
-                .id("po-empty-btn")
-                .test_support()
-                .aria_label(action)
-                .cursor_pointer()
-                .px(px(20.0))
-                .py(px(10.0))
-                .mt(px(8.0))
-                .rounded(px(tx::RADIUS_MD))
-                .bg(tx::gradient_purple())
-                .text_color(white())
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(action)
-                .on_click(|_, _, cx| {
-                    // TSX api.app.showPreferences(): opens (or focuses) the
-                    // preferences window (Task 21).
-                    crate::windows::prefs::PrefsWindow::open(cx);
-                }),
-        )
-        .into_any_element()
-}
-
-/// TSX `poFilter` (`po-filter`): the native `<select>` becomes a
-/// hand-rolled dropdown — a button showing the current selection, and when
-/// open, an option list below it ("All projects" + one option per project
-/// path). State lives on the model (TSX `filterProject` + the browser-
-/// managed popup), so a click re-renders through the model observer.
-fn filter_control(
+/// TSX `poFilter` (`po-filter`): the native `<select>` becomes a button
+/// showing the current selection; its option list is rendered as an
+/// absolute overlay at the end of the PO root (so it paints above the
+/// sections, never expanding the layout inline). State lives on the model
+/// (TSX `filterProject` + the browser-managed popup).
+fn filter_bar(
     filter: Option<&str>,
     open: bool,
-    paths: &[String],
     model: &Entity<RadarModel>,
-    _theme: &Theme,
+    theme: &Theme,
 ) -> AnyElement {
+    let p = tx::palette(theme);
     let label = filter.unwrap_or("All projects");
-    let mut control = div().id("po-filter").flex().flex_col().mb(px(16.0)).child(
-        div()
-            .id("po-project-filter")
-            .test_support()
-            .aria_label(label)
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .px(px(14.0))
-            .py(px(10.0))
-            .rounded(px(tx::RADIUS_MD))
-            .bg(tx::TOKEN_BG_CARD)
-            .border_1()
-            .border_color(tx::TOKEN_GLASS_BORDER)
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(tx::TOKEN_TEXT_PRIMARY)
-            .hover(|style| style.border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3)))
-            .child(label.to_string())
-            .child("▾")
-            .on_click({
-                let model = model.clone();
-                move |_, _, cx| model.update(cx, RadarModel::toggle_po_filter_open)
-            }),
-    );
+    let mut trigger = div()
+        .id("po-project-filter")
+        .test_support()
+        .role(Role::ComboBox)
+        .aria_label(label.to_owned())
+        .focusable()
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .px(px(14.0))
+        .py(px(10.0))
+        .pr(px(12.0))
+        .rounded(px(tx::RADIUS_MD))
+        .bg(p.card)
+        .border_1()
+        .border_color(p.border)
+        .text_size(px(12.0))
+        .line_height(px(14.0))
+        .font_family("Arial")
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.primary)
+        .hover(|style| style.border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3)))
+        .child(div().flex_1().min_w_0().truncate().child(label.to_string()))
+        .child(
+            div()
+                .flex_shrink_0()
+                .ml(px(8.0))
+                .child(tx::icon(CHEVRON_SVG, 12.0, p.secondary)),
+        )
+        // Commit on the same event as the panel's outside-press handling.
+        .on_mouse_down(MouseButton::Left, {
+            let model = model.clone();
+            move |_, _, cx| model.update(cx, |model, cx| model.set_po_filter_open(!open, cx))
+        })
+        .on_click({
+            let model = model.clone();
+            move |event, _, cx| {
+                if event.is_keyboard() {
+                    model.update(cx, |model, cx| model.set_po_filter_open(!open, cx));
+                }
+            }
+        });
     if open {
-        let mut options = div()
-            .id("po-filter-options")
-            .flex()
-            .flex_col()
-            .mt(px(4.0))
-            .rounded(px(tx::RADIUS_MD))
-            .bg(tx::TOKEN_BG_ELEVATED)
-            .border_1()
-            .border_color(tx::TOKEN_GLASS_BORDER)
-            .overflow_hidden();
-        let entity = model.clone();
-        let push_option =
-            |options: Stateful<Div>, id: String, label: String, value: Option<String>| {
-                options.child(
-                    div()
-                        .id(SharedString::from(id))
-                        .test_support()
-                        .aria_label(label.clone())
-                        .cursor_pointer()
-                        .px(px(14.0))
-                        .py(px(8.0))
-                        .text_size(px(12.0))
-                        .text_color(tx::TOKEN_TEXT_PRIMARY)
-                        .hover(move |style| style.bg(tx::TOKEN_BG_CARD_HOVER))
-                        .child(label)
-                        .on_click({
-                            let entity = entity.clone();
-                            move |_, _, cx| {
-                                entity
-                                    .update(cx, |model, cx| model.set_po_filter(value.clone(), cx))
-                            }
-                        }),
-                )
-            };
-        options = push_option(
-            options,
-            "po-filter-option-all".into(),
-            "All projects".into(),
-            None,
-        );
-        for path in paths {
-            options = push_option(
-                options,
-                format!("po-filter-option-{path}"),
-                path.clone(),
-                Some(path.clone()),
-            );
-        }
-        control = control.child(options);
+        trigger = trigger
+            .border_color(tx::TOKEN_ACCENT_PURPLE)
+            .shadow(vec![
+                tx::shadow(0.0, 0.0, tx::TOKEN_ACCENT_PURPLE_GLOW).spread_radius(px(3.0))
+            ]);
     }
-    control.into_any_element()
+    div()
+        .id("po-filter")
+        .flex()
+        .flex_col()
+        .mb(px(16.0))
+        .child(trigger)
+        .into_any_element()
+}
+
+/// The filtered `<select>` option list: an absolute overlay under the
+/// trigger, rendered after the sections so it paints on top of them.
+fn filter_dropdown<'a>(
+    selected: Option<&str>,
+    paths: impl Iterator<Item = &'a str>,
+    model: &Entity<RadarModel>,
+    theme: &Theme,
+) -> AnyElement {
+    let p = tx::palette(theme);
+    let options = std::iter::once(None).chain(paths.map(Some));
+    div()
+        .id("po-filter-options")
+        .test_support()
+        .role(Role::ListBox)
+        .occlude()
+        .absolute()
+        .top(px(36.0))
+        .left_0()
+        .w_full()
+        .max_h(px(150.0))
+        .overflow_y_scroll()
+        .rounded(px(tx::RADIUS_MD))
+        .bg(p.base.blend(p.prefs_elevated))
+        .border_1()
+        .border_color(p.border)
+        .shadow(vec![tx::shadow(8.0, 24.0, p.shadow_lg)])
+        .on_mouse_down_out({
+            let model = model.clone();
+            move |_, _, cx| model.update(cx, |model, cx| model.set_po_filter_open(false, cx))
+        })
+        .children(options.map(|path| {
+            let label = SharedString::from(path.unwrap_or("All projects").to_owned());
+            let model = model.clone();
+            let value = path.map(str::to_owned);
+            div()
+                .id(SharedString::from(format!(
+                    "po-filter-option-{}",
+                    path.unwrap_or("all")
+                )))
+                .test_support()
+                .role(Role::ListBoxOption)
+                .focusable()
+                .aria_label(label.clone())
+                .aria_selected(selected == path)
+                .cursor_pointer()
+                .px(px(14.0))
+                .py(px(8.0))
+                .text_size(px(12.0))
+                .line_height(px(18.0))
+                .truncate()
+                .text_color(if selected == path {
+                    tx::TOKEN_ACCENT_PURPLE
+                } else {
+                    p.primary
+                })
+                .hover(move |style| style.bg(p.card_hover))
+                .child(label)
+                .on_click(move |_, _, cx| {
+                    model.update(cx, |model, cx| model.set_po_filter(value.clone(), cx))
+                })
+        }))
+        .into_any_element()
 }
 
 /// TSX `poProjectHeader` (index.html:3415-3421): green icon box + project
 /// path + right-aligned release count.
-fn project_header(path: &str, count: usize, _theme: &Theme) -> AnyElement {
+fn project_header(path: &str, count: usize, theme: &Theme) -> AnyElement {
+    let p = tx::palette(theme);
+    let count_label = format!("{count} release{}", if count > 1 { "s" } else { "" });
     div()
         .id(SharedString::from(format!("po-project-header-{path}")))
         .test_support()
@@ -561,6 +482,8 @@ fn project_header(path: &str, count: usize, _theme: &Theme) -> AnyElement {
         .mb(px(12.0))
         .pl(px(4.0))
         .child(
+            // `.poProjectIcon`: 22px green gradient box, 12px download-tray
+            // SVG, green glow.
             div()
                 .size(px(22.0))
                 .rounded(px(6.0))
@@ -568,32 +491,25 @@ fn project_header(path: &str, count: usize, _theme: &Theme) -> AnyElement {
                 .items_center()
                 .justify_center()
                 .bg(tx::gradient_green())
-                .text_color(white())
-                .text_size(px(12.0))
-                .child("↓"),
+                .shadow(vec![tx::shadow(2.0, 8.0, tx::TOKEN_ACCENT_GREEN_GLOW)])
+                .child(tx::icon(tx::DOWNLOAD, 12.0, white())),
         )
         .child(
             div()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tx::TOKEN_TEXT_PRIMARY)
+                .text_color(p.primary)
                 .child(path.to_string()),
         )
         .child(
             div()
                 .id(SharedString::from(format!("po-project-count-{path}")))
                 .test_support()
-                .aria_label(format!(
-                    "{count} release{}",
-                    if count > 1 { "s" } else { "" }
-                ))
+                .aria_label(count_label.clone())
                 .ml_auto()
                 .text_size(px(10.0))
-                .text_color(tx::TOKEN_TEXT_MUTED)
-                .child(format!(
-                    "{count} release{}",
-                    if count > 1 { "s" } else { "" }
-                )),
+                .text_color(p.muted)
+                .child(count_label),
         )
         .into_any_element()
 }
@@ -604,7 +520,8 @@ fn project_header(path: &str, count: usize, _theme: &Theme) -> AnyElement {
 /// deployments render the single "Not deployed" badge with POReleaseRow's
 /// BARE-circle icon (no plus sign — ReleasesTab's variant is a different
 /// icon set, kept distinct).
-fn deployment_badges(release: &Release, _theme: &Theme) -> AnyElement {
+fn deployment_badges(release: &Release, theme: &Theme) -> AnyElement {
+    let p = tx::palette(theme);
     let id = release.id;
     let mut grid = div()
         .id(SharedString::from(format!("po-env-grid-{id}")))
@@ -612,7 +529,6 @@ fn deployment_badges(release: &Release, _theme: &Theme) -> AnyElement {
         .flex()
         .flex_wrap()
         .gap(px(6.0))
-        .mt(px(8.0))
         .mb(px(6.0));
     let deployments = release.deployments.as_deref().unwrap_or(&[]);
     if deployments.is_empty() {
@@ -629,17 +545,19 @@ fn deployment_badges(release: &Release, _theme: &Theme) -> AnyElement {
                 .rounded(px(8.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
-                .bg(tx::TOKEN_BG_CARD)
+                .bg(p.card)
                 .border_1()
-                .border_color(tx::TOKEN_GLASS_BORDER)
-                .text_color(tx::TOKEN_TEXT_TERTIARY)
-                .child("○")
+                .border_color(p.border)
+                .text_color(p.tertiary)
+                .child(tx::icon(NOT_DEPLOYED_SVG, 12.0, p.tertiary))
                 .child("Not deployed"),
         );
         return grid.into_any_element();
     }
     for dep in deployments {
-        let badge = div()
+        let colors = badge_colors(dep.status);
+        let (bg, border, fg) = colors.unwrap_or((p.card, p.border, p.primary));
+        let mut badge = div()
             .id(SharedString::from(format!("po-dep-{id}-{}", dep.id)))
             .test_support()
             .aria_label(dep.environment.clone())
@@ -651,13 +569,13 @@ fn deployment_badges(release: &Release, _theme: &Theme) -> AnyElement {
             .rounded(px(8.0))
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)
-            .child(icon_glyph(dep.status))
-            .child(dep.environment.clone());
-        let badge = match badge_colors(dep.status) {
-            Some((bg, border, fg)) => badge.bg(bg).border_1().border_color(border).text_color(fg),
-            // Canceled: the unstyled base badge — no colors at all.
-            None => badge.text_color(tx::TOKEN_TEXT_PRIMARY),
-        };
+            .child(tx::icon(deployment_icon(dep.status), 12.0, fg))
+            .child(dep.environment.clone())
+            .text_color(fg);
+        // Canceled: the unstyled base badge — no bg/border colors.
+        if colors.is_some() {
+            badge = badge.bg(bg).border_1().border_color(border);
+        }
         // The optional per-badge time (index.html:3568): full datetime,
         // 9px, 75% opacity.
         let badge = match dep.deployed_at.as_deref().and_then(|raw| raw.parse().ok()) {
@@ -705,82 +623,77 @@ impl LineRun {
     }
 }
 
-/// Renders one markdown line as a styled text element (a plain
-/// [`StyledText`], or an [`InteractiveText`] when the line carries links —
-/// clicking a link opens the URL and stops propagation so the row's
-/// open-release handler does not fire, exactly like the TS anchor's
-/// `onclick`).
-fn markdown_line_element(
-    line: &MdLine,
+/// Consecutive lines of the same size share one shaped text element.
+fn markdown_text_element(
     release_id: i64,
-    line_ix: usize,
+    group: usize,
+    lines: &[MdLine],
     theme: &Theme,
 ) -> AnyElement {
+    let p = tx::palette(theme);
     let mut run = LineRun::new();
-    if line.bullet {
-        // index.html: list items become `&bull; ` prefixed lines.
-        run.push_plain("• ");
-    }
-    for seg in &line.segs {
-        match seg {
-            MdSeg::Text(text) => run.push_plain(text),
-            MdSeg::Bold(text) => run.push(text, || HighlightStyle {
-                // `.poReleaseDescription strong` — text-primary.
-                font_weight: Some(FontWeight::BOLD),
-                color: Some(tx::TOKEN_TEXT_PRIMARY),
-                ..HighlightStyle::default()
-            }),
-            MdSeg::Italic(text) => run.push(text, || HighlightStyle {
-                font_style: Some(gpui_kit::FontStyle::Italic),
-                ..HighlightStyle::default()
-            }),
-            MdSeg::Code(text) => {
-                let start = run.text.len();
-                run.text.push_str(text);
-                run.highlights.push((
-                    start..run.text.len(),
-                    HighlightStyle {
-                        // `.poReleaseDescription code`: mono, 11px (inherited
-                        // run size — HighlightStyle has no per-run font size),
-                        // `--bg-base-menubar` background; padding 1px 4px is
-                        // a CSS-only gap.
-                        background_color: Some(tx::TOKEN_BG_BASE),
-                        color: Some(tx::TOKEN_TEXT_SECONDARY),
-                        ..HighlightStyle::default()
-                    },
-                ));
-                run.fonts
-                    .push((start..run.text.len(), theme.mono_font_family.clone()));
-            }
-            MdSeg::Link(label, url) => {
-                let start = run.text.len();
-                run.text.push_str(label);
-                run.highlights.push((
-                    start..run.text.len(),
-                    HighlightStyle {
-                        // `var(--accent-purple)`.
-                        color: Some(tx::TOKEN_ACCENT_PURPLE),
-                        ..HighlightStyle::default()
-                    },
-                ));
-                run.links.push((start..run.text.len(), url.clone()));
+    for (line_ix, line) in lines.iter().enumerate() {
+        if line_ix > 0 {
+            // TSX `\n` → `<br>`.
+            run.push_plain("\n");
+        }
+        if line.bullet {
+            // index.html: list items become `&bull; ` prefixed lines.
+            run.push_plain("• ");
+        }
+        for seg in &line.segs {
+            match seg {
+                MdSeg::Text(text) => run.push_plain(text),
+                MdSeg::Bold(text) => run.push(text, || HighlightStyle {
+                    font_weight: Some(FontWeight::BOLD),
+                    // A translucent highlight keeps the underlying text's
+                    // alpha. Replace the color first, then apply its opacity.
+                    color: Some(p.primary.alpha(1.0)),
+                    fade_out: Some(1.0 - p.primary.a),
+                    ..HighlightStyle::default()
+                }),
+                MdSeg::Italic(text) => run.push(text, || HighlightStyle {
+                    font_style: Some(gpui_kit::FontStyle::Italic),
+                    ..HighlightStyle::default()
+                }),
+                MdSeg::Code(text) => {
+                    let start = run.text.len();
+                    run.text.push_str(text);
+                    run.highlights.push((
+                        start..run.text.len(),
+                        HighlightStyle {
+                            background_color: Some(p.base),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                    run.fonts
+                        .push((start..run.text.len(), theme.mono_font_family.clone()));
+                }
+                MdSeg::Link(label, url) => {
+                    let start = run.text.len();
+                    run.text.push_str(label);
+                    run.highlights.push((
+                        start..run.text.len(),
+                        HighlightStyle {
+                            // `var(--accent-purple)`.
+                            color: Some(tx::TOKEN_ACCENT_PURPLE),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                    run.links.push((start..run.text.len(), url.clone()));
+                }
             }
         }
     }
     let styled = StyledText::new(run.text)
         .with_highlights(run.highlights)
         .with_font_family_overrides(run.fonts);
-    let mut element: AnyElement = if run.links.is_empty() {
+    if run.links.is_empty() {
         styled.into_any_element()
     } else {
-        let urls = run
-            .links
-            .iter()
-            .map(|(_, url)| url.clone())
-            .collect::<Vec<_>>();
-        let ranges = run.links.iter().map(|(range, _)| range.clone()).collect();
+        let (ranges, urls): (Vec<_>, Vec<_>) = run.links.into_iter().unzip();
         InteractiveText::new(
-            SharedString::from(format!("po-desc-{release_id}-line-{line_ix}")),
+            SharedString::from(format!("po-desc-{release_id}-text-{group}")),
             styled,
         )
         .on_click(ranges, move |ix, _, cx| {
@@ -791,78 +704,84 @@ fn markdown_line_element(
             }
         })
         .into_any_element()
-    };
-    // Header lines: the whole line bold at its TSX size (the TS wraps the
-    // line in <strong style="font-size: …">).
-    if line.header_size > 0.0 {
-        let sized = div()
-            .text_size(px(line.header_size))
-            .font_weight(FontWeight::BOLD)
-            .text_color(tx::TOKEN_TEXT_PRIMARY)
-            .child(element);
-        element = sized.into_any_element();
     }
-    element
 }
 
-/// TSX `.poReleaseDescription` + the "Show more/Less" toggle
-/// (index.html:3452-3457): the description collapses to 3 lines until
-/// expanded (the CSS `-webkit-line-clamp: 3` — approximated by slicing to
-/// the first 3 source lines with an ellipsis line; GPUI has no line
-/// clamp), toggled per release from the model.
-fn description_block(
-    release: &Release,
-    expanded: bool,
-    model: &Entity<RadarModel>,
-    theme: &Theme,
-) -> AnyElement {
+/// TSX `.poReleaseDescription` (index.html:3552): 12px secondary text,
+/// 1.5 line-height, collapsed to three lines via `-webkit-line-clamp: 3`
+/// until expanded.
+fn description_block(release: &Release, expanded: bool, theme: &Theme) -> AnyElement {
+    let p = tx::palette(theme);
     let id = release.id;
-    let lines = parse_markdown(&release.description);
-    let visible: &[MdLine] = if expanded {
-        &lines
-    } else {
-        let end = lines.len().min(3);
-        &lines[..end]
-    };
-    let truncated = !expanded && lines.len() > 3;
+    const LINE_HEIGHT: f32 = 18.;
+    const PREVIEW_LINES: usize = 3;
+    let mut source = release.description.as_str();
+    if !expanded {
+        if let Some((end, _)) = source.match_indices('\n').nth(PREVIEW_LINES - 1) {
+            source = &source[..=end];
+        }
+    }
+    let lines = parse_markdown(source);
     let mut block = div()
         .id(SharedString::from(format!("po-desc-{id}")))
         .test_support()
         .aria_label(release.description.clone())
         .flex()
         .flex_col()
+        .w_full()
         .mt(px(8.0))
         .text_size(px(12.0))
-        .line_height(relative(1.5))
-        .text_color(tx::TOKEN_TEXT_SECONDARY);
-    for (ix, line) in visible.iter().enumerate() {
-        block = block.child(markdown_line_element(line, id, ix, theme));
+        .line_height(px(LINE_HEIGHT))
+        .text_color(p.secondary);
+    if !expanded {
+        // Limit visual rows across blocks, including wrapped headings.
+        block = block
+            .max_h(px(PREVIEW_LINES as f32 * LINE_HEIGHT))
+            .overflow_hidden();
     }
-    if truncated {
-        block = block.child("…");
+    for (index, group) in lines
+        .chunk_by(|a, b| a.header_size == b.header_size)
+        .enumerate()
+    {
+        let mut part = div().flex_shrink_0().min_h(px(LINE_HEIGHT));
+        let size = group[0].header_size;
+        if size > 0.0 {
+            part = part
+                .text_size(px(size))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.primary);
+        }
+        if !expanded {
+            part = part.line_clamp(PREVIEW_LINES);
+        }
+        block = block.child(part.child(markdown_text_element(id, index, group, theme)));
     }
-    block = block.child(
-        div()
-            .id(SharedString::from(format!("po-toggle-desc-{id}")))
-            .test_support()
-            .aria_label(if expanded { "Show less" } else { "Show more" })
-            .cursor_pointer()
-            .mt(px(4.0))
-            .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(tx::TOKEN_ACCENT_PURPLE)
-            .hover(|style| style.text_color(tx::TOKEN_ACCENT_BLUE))
-            .child(if expanded { "Show less" } else { "Show more" })
-            .on_click({
-                let model = model.clone();
-                move |_, _, cx| {
-                    // TSX e.stopPropagation(): the row must not open.
-                    cx.stop_propagation();
-                    model.update(cx, |model, cx| model.toggle_po_description(id, cx));
-                }
-            }),
-    );
     block.into_any_element()
+}
+
+/// The `.poToggleDesc` "Show more"/"Show less" control, a sibling below
+/// the description (index.html:3452-3457).
+fn description_toggle(release_id: i64, expanded: bool, model: &Entity<RadarModel>) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("po-toggle-desc-{release_id}")))
+        .test_support()
+        .aria_label(if expanded { "Show less" } else { "Show more" })
+        .cursor_pointer()
+        .mt(px(4.0))
+        .text_size(px(11.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(tx::TOKEN_ACCENT_PURPLE)
+        .hover(|style| style.text_color(tx::TOKEN_ACCENT_BLUE))
+        .child(if expanded { "Show less" } else { "Show more" })
+        .on_click({
+            let model = model.clone();
+            move |_, _, cx| {
+                // TSX e.stopPropagation(): the row must not open.
+                cx.stop_propagation();
+                model.update(cx, |model, cx| model.toggle_po_description(release_id, cx));
+            }
+        })
+        .into_any_element()
 }
 
 /// TSX `poReleaseItem` (POReleaseRow): the whole card opens
@@ -876,6 +795,7 @@ fn release_row(
     model: &Entity<RadarModel>,
     theme: &Theme,
 ) -> AnyElement {
+    let p = tx::palette(theme);
     let id = release.id;
     // index.html:3562 — `release.name || release.tagName`.
     let title = if release.name.is_empty() {
@@ -895,12 +815,12 @@ fn release_row(
         .py(px(14.0))
         .mb(px(8.0))
         .rounded(px(tx::RADIUS_LG))
-        .bg(tx::TOKEN_BG_CARD)
+        .bg(p.card)
         .border_1()
-        .border_color(tx::TOKEN_GLASS_BORDER)
+        .border_color(p.border)
         .hover(|style| {
             style
-                .bg(tx::TOKEN_BG_CARD_HOVER)
+                .bg(p.card_hover)
                 .border_color(tx::TOKEN_ACCENT_GREEN.opacity(0.2))
         })
         .on_click({
@@ -911,20 +831,13 @@ fn release_row(
                 }
             }
         })
-        // The hover-only left accent bar (`.poReleaseItem::before`,
-        // `var(--gradient-green)`).
         .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(px(3.0))
-                .h_full()
-                .bg(tx::gradient_green())
+            tabs::card_accent(tx::gradient_green())
                 .opacity(0.0)
                 .group_hover("po-release", |style| style.opacity(1.0)),
         );
-    let mut header = div().flex().items_center().gap(px(10.0)).mb(px(6.0));
+    // The card uses block flow: adjacent vertical margins collapse.
+    let mut header = div().flex().items_center().gap(px(10.0)).mb(px(8.0));
     header = header.child(
         div()
             .id(SharedString::from(format!("po-release-tag-{id}")))
@@ -951,7 +864,7 @@ fn release_row(
             .truncate()
             .text_size(px(13.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(tx::TOKEN_TEXT_PRIMARY)
+            .text_color(p.primary)
             .child(title),
     );
     if let Some(at) = released_at(release).map(fmt::full_datetime) {
@@ -962,14 +875,15 @@ fn release_row(
                 .aria_label(at.clone())
                 .flex_shrink_0()
                 .text_size(px(11.0))
-                .text_color(tx::TOKEN_TEXT_TERTIARY)
+                .text_color(p.tertiary)
                 .child(at),
         );
     }
     row = row.child(header);
     row = row.child(deployment_badges(release, theme));
     if !release.description.trim().is_empty() {
-        row = row.child(description_block(release, expanded, model, theme));
+        row = row.child(description_block(release, expanded, theme));
+        row = row.child(description_toggle(id, expanded, model));
     }
     row.into_any_element()
 }
@@ -983,8 +897,9 @@ fn load_more_button(
     loading: bool,
     model: &Entity<RadarModel>,
     accounts: &Arc<AccountsStore>,
-    _theme: &Theme,
+    theme: &Theme,
 ) -> AnyElement {
+    let p = tx::palette(theme);
     let label = if loading {
         "Loading..."
     } else {
@@ -995,17 +910,22 @@ fn load_more_button(
         .test_support()
         .aria_label(label)
         .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
         .px(px(16.0))
         .py(px(10.0))
         .mb(px(20.0))
         .rounded(px(tx::RADIUS_MD))
-        .bg(tx::TOKEN_BG_CARD)
+        .bg(p.card)
         .border_1()
         .border_dashed()
-        .border_color(tx::TOKEN_GLASS_BORDER)
+        .border_color(p.border)
         .text_size(px(12.0))
+        .line_height(px(14.0))
+        .font_family("Arial")
         .font_weight(FontWeight::MEDIUM)
-        .text_color(tx::TOKEN_TEXT_SECONDARY)
+        .text_color(p.secondary)
         .child(label);
     if loading {
         // TS `.poLoadMore:disabled` — half opacity, unclickable.
@@ -1015,7 +935,7 @@ fn load_more_button(
             .cursor_pointer()
             .hover(|style| {
                 style
-                    .bg(tx::TOKEN_BG_CARD_HOVER)
+                    .bg(p.card_hover)
                     .border_color(tx::TOKEN_ACCENT_PURPLE)
                     .text_color(tx::TOKEN_ACCENT_PURPLE)
             })
@@ -1045,45 +965,52 @@ pub fn render_view(
     let snapshot = model.read(cx).snapshot();
     // index.html:3330-3336 (`data.isLoading`).
     if snapshot.loading {
-        return loading_state(theme);
+        return tabs::loading_state("po-loading", "Loading releases...", theme);
     }
     // index.html:3340-3357 — the empty state wins over everything.
     if snapshot.releases.is_empty() {
         let watched = !config.get().watched_project_ids.is_empty();
-        return empty_state(watched, theme);
+        let (title, message, action) = if watched {
+            (
+                "No releases yet",
+                "Your followed projects don't have any releases yet, or none have been fetched.",
+                "Manage projects",
+            )
+        } else {
+            (
+                "No projects configured",
+                "Add projects in Preferences → Projects to see their releases here.",
+                "Configure projects",
+            )
+        };
+        return tabs::empty_state(
+            "po-empty",
+            title,
+            message,
+            tabs::EmptyIcon::Releases,
+            Some(("po-empty-btn", action)),
+            theme,
+        );
     }
-    let cache = model.read(cx).po_cache().clone();
-    let filter = model.read(cx).po_filter().map(str::to_string);
-    let filter_open = model.read(cx).po_filter_open();
-
-    let release_refs: Vec<&Release> = snapshot.releases.iter().collect();
-    let groups = group_by_project(&release_refs);
-    let paths: Vec<String> = groups
-        .iter()
-        .map(|(path, _, _)| (*path).to_string())
-        .collect();
-    // index.html:3388-3390 — `filterProject === 'all'` keeps every project.
-    let filtered: Vec<(&str, i64, Vec<&Release>)> = match &filter {
-        None => groups,
-        Some(selected) => groups
-            .into_iter()
-            .filter(|(path, _, _)| path == selected)
-            .collect(),
-    };
+    let state = model.read(cx);
+    let cache = state.po_cache();
+    let filter = state.po_filter();
+    let filter_open = state.po_filter_open();
+    let groups = group_by_project(&snapshot.releases);
+    let dropdown =
+        filter_open.then(|| filter_dropdown(filter, groups.iter().map(|g| g.0), model, theme));
+    let filtered = groups
+        .into_iter()
+        .filter(|(path, _, _)| filter.is_none_or(|selected| *path == selected));
 
     let mut root = div()
         .id("po-list")
         .test_support()
+        .relative()
         .flex()
         .flex_col()
         .w_full();
-    root = root.child(filter_control(
-        filter.as_deref(),
-        filter_open,
-        &paths,
-        model,
-        theme,
-    ));
+    root = root.child(filter_bar(filter, filter_open, model, theme));
     for (path, project_id, releases) in filtered {
         let mut count = releases.len();
         let mut all: Vec<&Release> = releases;
@@ -1099,18 +1026,9 @@ pub fn render_view(
             .flex_col()
             .mb(px(20.0))
             .child(project_header(path, count, theme))
-            .children(
-                all.iter()
-                    .map(|release| {
-                        release_row(
-                            release,
-                            model.read(cx).po_release_expanded(release.id),
-                            model,
-                            theme,
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            );
+            .children(all.into_iter().map(|release| {
+                release_row(release, state.po_release_expanded(release.id), model, theme)
+            }));
         let section = if project_id != 0 && !cache.exhausted.contains(&project_id) {
             section.child(load_more_button(
                 project_id,
@@ -1124,7 +1042,7 @@ pub fn render_view(
         };
         root = root.child(section);
     }
-    root.into_any_element()
+    root.children(dropdown).into_any_element()
 }
 
 #[cfg(test)]
@@ -1526,6 +1444,41 @@ mod tests {
         .expect("window alive");
     }
 
+    #[gpui_kit::test]
+    fn collapsed_notes_limit_wrapped_text_and_headings_to_three_rows(cx: &mut TestAppContext) {
+        let (handle, model, _config) = host_window(cx, "clamp", |_| {});
+        let mut snapshot = RadarSnapshot::empty();
+        snapshot.loading = false;
+        let mut entry = release(4, 10, "group/b");
+        entry.description = format!(
+            "## [Highlights](https://example.test)\n{}\n# [Details](https://example.test/details)\nMore",
+            "A wrapped paragraph. ".repeat(20)
+        );
+        snapshot.releases.push(entry);
+        model.update(cx, |model, cx| {
+            model.apply_snapshots(
+                Arc::new(snapshot),
+                canned_untag(&RadarSnapshot::empty()),
+                cx,
+            );
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let preview = window.find("po-desc-4").bounds().size.height;
+            assert!(
+                preview >= px(54.) && preview <= px(57.),
+                "preview: {preview:?}"
+            );
+            window.click("po-toggle-desc-4", cx);
+            window.render_frame(cx);
+            assert!(window.find("po-desc-4").bounds().size.height > preview);
+            window.click("po-toggle-desc-4", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("po-desc-4").bounds().size.height, preview);
+        })
+        .expect("window alive");
+    }
+
     // ---- loading / empty states -----------------------------------------
 
     #[gpui_kit::test]
@@ -1811,7 +1764,24 @@ mod tests {
         })
         .expect("window alive");
 
-        // An unrelated data refresh wipes the extra pages back out…
+        // Untag polling must not discard an already loaded release page.
+        model.update(cx, |model, cx| {
+            let snapshot = model.snapshot();
+            let untag = canned_untag(&snapshot);
+            model.apply_snapshots(snapshot, untag, cx);
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window
+                .try_find(element_id(format!(
+                    "po-release-tag-{}",
+                    fetched_id(10, "v2.3.0")
+                )))
+                .is_some());
+        })
+        .unwrap();
+
+        // A new release snapshot wipes the extra pages back out…
         model.update(cx, |model, cx| {
             let snapshot = canned_snapshot();
             model.apply_snapshots(Arc::clone(&snapshot), canned_untag(&snapshot), cx);

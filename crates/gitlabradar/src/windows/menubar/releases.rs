@@ -29,10 +29,7 @@
 //!   toggle) — nothing to port here.
 //! - **Dismiss button fade.** The release dismiss button has NO inline
 //!   `opacity: 0.5` (unlike MR/pipeline): the base `.item-dismiss` rule
-//!   keeps it invisible until the row is hovered. gpui has no
-//!   ancestor-hover selector, but it does have group hover — the row is a
-//!   `group("release")` and the button fades in via
-//!   `group_hover("release", …)`, and stays clickable while invisible.
+//!   keeps it invisible until the row is hovered.
 //! - **"Configure projects" button.** The TSX empty state opens
 //!   `showPreferences()`; the click opens (or focuses) the preferences
 //!   window.
@@ -44,7 +41,7 @@ use gitlabradar_core::models::{Deployment, DeploymentStatus, Release};
 use gitlabradar_core::store::ConfigStore;
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    div, px, relative, white, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _,
+    div, px, white, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _,
 };
@@ -66,11 +63,23 @@ fn status_text(status: DeploymentStatus) -> &'static str {
     }
 }
 
+/// Original SVGs from `ReleasesTab.tsx` / `POReleaseRow.tsx` (same paths in
+/// both views), passed to [`tx::icon`].
+const DEPLOYMENT_SUCCESS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 1 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0z"/></svg>"#;
+const DEPLOYMENT_RUNNING_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="20" stroke-dashoffset="10"/></svg>"##;
+const DEPLOYMENT_FAILED_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06z"/></svg>"#;
+const DEPLOYMENT_CREATED_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/></svg>"#;
+const DEPLOYMENT_CANCELED_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0zM5.5 5.5h5v5h-5v-5z"/></svg>"#;
+/// ReleasesTab's "not deployed" icon: circle outline PLUS a centered
+/// plus-sign (POReleaseRow's equivalent is the bare circle).
+const NOT_DEPLOYED_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zM0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8z"/><path d="M8 4a.75.75 0 0 1 .75.75v2.5h2.5a.75.75 0 0 1 0 1.5h-2.5v2.5a.75.75 0 0 1-1.5 0v-2.5h-2.5a.75.75 0 0 1 0-1.5h2.5v-2.5A.75.75 0 0 1 8 4z"/></svg>"#;
+/// Per-item `.item-icon.release` glyph (check circle).
+const ITEM_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10c.69 0 1.36-.08 2-.21v-2.01c-.64.14-1.31.22-2 .22-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8c0 .69-.08 1.36-.22 2h2.01c.13-.64.21-1.31.21-2 0-5.52-4.48-10-10-10zm-2 13l-4-4 1.41-1.41L10 12.17l6.59-6.59L18 7l-8 8z"/></svg>"#;
+
 /// Status badge (background, border, text) per index.html:1084-1123
 /// `.deployment-badge.<status>`: success/running/failed/created have tinted
-/// rules; `canceled` has NO rule (verified against the source) and falls
-/// back to the unstyled base `.deploymentBadge` — `None` here means "no
-/// chip colors", exactly like the pipelines tab's canceled status chip. No
+/// rules; `canceled` has NO rule and falls back to the unstyled base
+/// `.deploymentBadge` — `None` here means "no chip colors".
 fn badge_colors(status: DeploymentStatus) -> Option<(Hsla, Hsla, Hsla)> {
     match status {
         DeploymentStatus::Success => Some((
@@ -97,16 +106,14 @@ fn badge_colors(status: DeploymentStatus) -> Option<(Hsla, Hsla, Hsla)> {
     }
 }
 
-/// The badge's leading glyph (ReleasesTab.tsx `DEPLOYMENT_ICONS`: check /
-/// dashed circle / cross / dot / boxed square), as glyph stand-ins per the
-/// shell convention until Task 23 wires real icons.
-fn icon_glyph(status: DeploymentStatus) -> &'static str {
+/// The status badge's original 16px glyph.
+fn deployment_icon(status: DeploymentStatus) -> &'static [u8] {
     match status {
-        DeploymentStatus::Success => "✓",
-        DeploymentStatus::Running => "◌",
-        DeploymentStatus::Failed => "✕",
-        DeploymentStatus::Created => "●",
-        DeploymentStatus::Canceled => "▫",
+        DeploymentStatus::Success => DEPLOYMENT_SUCCESS_SVG,
+        DeploymentStatus::Running => DEPLOYMENT_RUNNING_SVG,
+        DeploymentStatus::Failed => DEPLOYMENT_FAILED_SVG,
+        DeploymentStatus::Created => DEPLOYMENT_CREATED_SVG,
+        DeploymentStatus::Canceled => DEPLOYMENT_CANCELED_SVG,
     }
 }
 
@@ -126,6 +133,7 @@ fn released_at(release: &Release) -> Option<jiff::Timestamp> {
 /// the single "Not deployed" badge when the release has none (the TSX also
 /// treats a missing array as empty).
 fn deployment_rows(release: &Release, theme: &Theme) -> AnyElement {
+    let p = tx::palette(theme);
     let id = release.id;
     let mut block = div()
         .id(SharedString::from(format!("release-deployments-{id}")))
@@ -136,7 +144,7 @@ fn deployment_rows(release: &Release, theme: &Theme) -> AnyElement {
         .mt(px(10.0))
         .pt(px(10.0))
         .border_t_1()
-        .border_color(tx::TOKEN_GLASS_BORDER);
+        .border_color(p.border);
     match release.deployments.as_deref() {
         None | Some(&[]) => block = block.child(not_deployed_badge(id, theme)),
         Some(deployments) => {
@@ -149,9 +157,9 @@ fn deployment_rows(release: &Release, theme: &Theme) -> AnyElement {
 }
 
 /// TSX `deploymentBadgeNone`: the muted "Not deployed" badge with
-/// ReleasesTab's circle-plus icon (a plus sign inside the outline — the PO
-/// view's bare-circle variant is a different icon set, Task 20's concern).
-fn not_deployed_badge(release_id: i64, _theme: &Theme) -> AnyElement {
+/// ReleasesTab's circle-plus icon.
+fn not_deployed_badge(release_id: i64, theme: &Theme) -> AnyElement {
+    let p = tx::palette(theme);
     div()
         .id(SharedString::from(format!(
             "release-not-deployed-{release_id}"
@@ -166,19 +174,20 @@ fn not_deployed_badge(release_id: i64, _theme: &Theme) -> AnyElement {
         .rounded(px(8.0))
         .text_size(px(11.0))
         .font_weight(FontWeight::MEDIUM)
-        .bg(tx::TOKEN_BG_CARD)
+        .bg(p.card)
         .border_1()
-        .border_color(tx::TOKEN_GLASS_BORDER)
-        .text_color(tx::TOKEN_TEXT_TERTIARY)
-        .child("⊕")
+        .border_color(p.border)
+        .text_color(p.tertiary)
+        .child(tx::icon(NOT_DEPLOYED_SVG, 12.0, p.tertiary))
         .child("Not deployed")
         .into_any_element()
 }
 
 /// One `.releaseDeploymentRow`: status badge (icon + status word), the
-/// environment (uppercased small caps), an optional "by {name}" and the
-/// deployment datetime pushed right.
-fn deployment_row(release_id: i64, dep: &Deployment, _theme: &Theme) -> AnyElement {
+/// environment (uppercased), an optional "by {name}" and the deployment
+/// datetime pushed right.
+fn deployment_row(release_id: i64, dep: &Deployment, theme: &Theme) -> AnyElement {
+    let p = tx::palette(theme);
     let text = status_text(dep.status);
     let env = dep.environment.to_uppercase();
     let mut row = div()
@@ -189,10 +198,16 @@ fn deployment_row(release_id: i64, dep: &Deployment, _theme: &Theme) -> AnyEleme
         .test_support()
         .aria_label(format!("{text} {}", dep.environment))
         .flex()
+        .flex_wrap()
+        .w_full()
+        .min_w_0()
         .items_center()
         .gap(px(8.0));
-    let badge = div()
+    let colors = badge_colors(dep.status);
+    let (bg, border, fg) = colors.unwrap_or((p.card, p.border, p.primary));
+    let mut badge = div()
         .flex()
+        .flex_shrink_0()
         .items_center()
         .gap(px(6.0))
         .px(px(10.0))
@@ -200,37 +215,54 @@ fn deployment_row(release_id: i64, dep: &Deployment, _theme: &Theme) -> AnyEleme
         .rounded(px(8.0))
         .text_size(px(11.0))
         .font_weight(FontWeight::MEDIUM)
-        .child(icon_glyph(dep.status))
+        .child(tx::icon(deployment_icon(dep.status), 12.0, fg))
         .child(text);
-    row = row.child(match badge_colors(dep.status) {
-        Some((bg, border, fg)) => badge.bg(bg).border_1().border_color(border).text_color(fg),
-        // Canceled / unknown: the unstyled base badge — no colors at all.
-        None => badge.text_color(tx::TOKEN_TEXT_PRIMARY),
-    });
+    // Canceled / unknown: the unstyled base badge — no bg/border colors.
+    if colors.is_some() {
+        badge = badge.bg(bg).border_1().border_color(border);
+    }
+    row = row.child(badge.text_color(fg));
     row = row.child(
         div()
+            .max_w(gpui_kit::relative(1.0))
+            .whitespace_normal()
             .text_size(px(10.0))
-            .text_color(tx::TOKEN_TEXT_TERTIARY)
+            .text_color(p.tertiary)
             .child(env),
     );
-    if let Some(trigger) = &dep.triggered_by {
-        row = row.child(
-            div()
-                .italic()
-                .text_size(px(10.0))
-                .text_color(tx::TOKEN_TEXT_TERTIARY)
-                .child(format!("by {}", trigger.name)),
-        );
-    }
-    // index.html:3217-3219 — TSX formatDateTime (full datetime, not an age).
-    if let Some(at) = dep.deployed_at.as_deref().and_then(|raw| raw.parse().ok()) {
-        row = row.child(
-            div()
-                .ml_auto()
-                .text_size(px(10.0))
-                .text_color(tx::TOKEN_TEXT_MUTED)
-                .child(fmt::full_datetime(at)),
-        );
+    let deployed_at = dep.deployed_at.as_deref().and_then(|raw| raw.parse().ok());
+    if dep.triggered_by.is_some() || deployed_at.is_some() {
+        // Keep the environment intact. Wrap the metadata as a unit when
+        // there isn't room for the name and a full calendar date beside it.
+        let both = dep.triggered_by.is_some() && deployed_at.is_some();
+        let mut details = div()
+            .flex()
+            .min_w_0()
+            .flex_grow_1()
+            .flex_basis(px(if both { 106. } else { 58. }))
+            .items_center()
+            .gap(px(8.))
+            .whitespace_normal()
+            .text_size(px(10.0));
+        if let Some(trigger) = &dep.triggered_by {
+            details = details.child(
+                div()
+                    .min_w_0()
+                    .italic()
+                    .text_color(p.tertiary)
+                    .child(format!("by {}", trigger.name)),
+            );
+        }
+        if let Some(at) = deployed_at {
+            details = details.child(
+                div()
+                    .ml_auto()
+                    .min_w(px(58.))
+                    .text_color(p.muted)
+                    .child(fmt::full_datetime(at)),
+            );
+        }
+        row = row.child(details);
     }
     row.into_any_element()
 }
@@ -247,6 +279,7 @@ fn row(
     model: &Entity<RadarModel>,
     theme: &Theme,
 ) -> AnyElement {
+    let p = tx::palette(theme);
     let id = release.id;
     // index.html:3239 — the fallback chain, literally.
     let title = if !release.name.is_empty() {
@@ -263,28 +296,36 @@ fn row(
             .aria_label(title.clone())
             .text_size(px(13.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(tx::TOKEN_TEXT_PRIMARY)
+            .text_color(p.primary)
             .truncate()
             .mb(px(4.0))
             .child(title),
     );
     content = content.child(
-        div().flex().items_center().child(
-            div()
-                .id(SharedString::from(format!("release-tag-{id}")))
-                .test_support()
-                .aria_label(release.tag_name.clone())
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.0))
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
-                .bg(tx::TOKEN_ACCENT_PURPLE.opacity(0.15))
-                .border_1()
-                .border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3))
-                .text_color(tx::TOKEN_ACCENT_PURPLE)
-                .child(release.tag_name.clone()),
-        ),
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .overflow_hidden()
+            .text_size(px(11.0))
+            .text_color(p.secondary)
+            .child(
+                div()
+                    .id(SharedString::from(format!("release-tag-{id}")))
+                    .test_support()
+                    .aria_label(release.tag_name.clone())
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.0))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .bg(tx::TOKEN_ACCENT_PURPLE.opacity(0.15))
+                    .border_1()
+                    .border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.3))
+                    .text_color(tx::TOKEN_ACCENT_PURPLE)
+                    .child(release.tag_name.clone()),
+            ),
     );
     content = content.child(deployment_rows(release, theme));
 
@@ -292,9 +333,10 @@ fn row(
         .flex()
         .items_start()
         .gap(px(14.0))
+        .w_full()
         .child(
-            // index.html:3236 `.item-icon.release`: green gradient box
-            // (`--radius-md` 12px), 18px check circle.
+            // index.html:3236 `.item-icon.release`: 40px green gradient box
+            // (`--radius-md` 12px), 18px check-circle SVG, green glow.
             div()
                 .size(px(40.0))
                 .rounded(px(tx::RADIUS_MD))
@@ -303,9 +345,8 @@ fn row(
                 .justify_center()
                 .flex_shrink_0()
                 .bg(tx::gradient_green())
-                .text_color(white())
-                .text_size(px(18.0))
-                .child("✓"),
+                .shadow(vec![tx::shadow(4.0, 12.0, tx::TOKEN_ACCENT_GREEN_GLOW)])
+                .child(tx::icon(ITEM_SVG, 18.0, white())),
         )
         .child(content);
     // index.html:3247 — releasedAt || createdAt, as an age (TS formatTime).
@@ -318,14 +359,27 @@ fn row(
                 .flex_shrink_0()
                 .mt(px(2.0))
                 .text_size(px(11.0))
-                .text_color(tx::TOKEN_TEXT_TERTIARY)
+                .text_color(p.tertiary)
                 .child(age),
         );
     }
-    line = line.child(dismiss_button(release, config, model, theme));
+    line = line.child(
+        tabs::dismiss_button(
+            format!("release-dismiss-{id}").into(),
+            "Hide this release",
+            theme,
+            {
+                let config = Arc::clone(config);
+                let model = model.clone();
+                move |cx| model.update(cx, |model, cx| model.dismiss_release(id, &config, cx))
+            },
+        )
+        .opacity(0.0)
+        .group_hover("item-card", |style| style.opacity(1.0)),
+    );
 
-    tabs::row_card(SharedString::from(format!("release-row-{id}")), theme)
-        .group("release")
+    tabs::row_card(SharedString::from(format!("release-row-{id}")), None, theme)
+        .cursor_pointer()
         .on_click({
             let url = release.web_url.clone();
             move |_, _, cx| {
@@ -335,232 +389,6 @@ fn row(
             }
         })
         .child(line)
-        .into_any_element()
-}
-
-/// TSX `.itemDismiss` WITHOUT the MR/pipeline inline `opacity: 0.5`: the
-/// base rule fades it in only on `.item:hover` (see the module doc). The
-/// row is the hover group; this button starts at opacity 0 and becomes
-/// opaque when the group hovers, with the red tint on its own hover.
-fn dismiss_button(
-    release: &Release,
-    config: &Arc<ConfigStore>,
-    model: &Entity<RadarModel>,
-    _theme: &Theme,
-) -> AnyElement {
-    let id = release.id;
-    div()
-        .id(SharedString::from(format!("release-dismiss-{id}")))
-        .test_support()
-        .aria_label("Hide this release")
-        .size(px(24.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .flex_shrink_0()
-        .ml(px(8.0))
-        .text_size(px(11.0))
-        .text_color(tx::TOKEN_TEXT_TERTIARY)
-        .opacity(0.0)
-        .group_hover("release", |style| style.opacity(1.0))
-        .hover(move |style| {
-            style
-                .bg(tx::TOKEN_ACCENT_RED.opacity(0.15))
-                .text_color(tx::TOKEN_ACCENT_RED)
-        })
-        // Glyph stands in for the TSX × SVG; icons/assets are wired in
-        // Task 23.
-        .child("✕")
-        .on_click({
-            let config = Arc::clone(config);
-            let model = model.clone();
-            move |_, _, cx| {
-                // TSX: stopPropagation so the row's open-url handler does
-                // not fire.
-                cx.stop_propagation();
-                model.update(cx, |model, cx| model.dismiss_release(id, &config, cx));
-            }
-        })
-        .into_any_element()
-}
-
-/// TSX loading state (`releases-loading`).
-fn loading_state(_theme: &Theme) -> AnyElement {
-    // CSS-only: 0.8s linear loading-spin animation.
-    div()
-        .id("releases-loading")
-        .test_support()
-        .aria_label("Loading releases...")
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .py(px(48.0))
-        .px(px(24.0))
-        .child(
-            div()
-                .relative()
-                .size(px(40.0))
-                .mb(px(16.0))
-                .child(
-                    div()
-                        .size(px(40.0))
-                        .rounded_full()
-                        .border_3()
-                        .border_color(tx::TOKEN_GLASS_BORDER),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(0.0))
-                        .left(px(10.0))
-                        .w(px(20.0))
-                        .h(px(3.0))
-                        .bg(tx::TOKEN_ACCENT_PURPLE),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(14.0))
-                .text_color(tx::TOKEN_TEXT_SECONDARY)
-                .child("Loading releases..."),
-        )
-        .into_any_element()
-}
-
-/// TSX `EmptyState` for a fully empty tab (`releases-empty`): download-tray
-/// icon → glyph stand-in. The "Configure projects" action keeps its button
-/// (unlike the pipelines tab, whose action was unreachable): with accounts
-/// configured but no watched releases it is reachable — the click opens
-/// (or focuses) the preferences window.
-fn empty_state(_theme: &Theme) -> AnyElement {
-    div()
-        .id("releases-empty")
-        .test_support()
-        .aria_label("No Releases")
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .py(px(48.0))
-        .px(px(24.0))
-        .child(
-            div()
-                .size(px(80.0))
-                .mb(px(20.0))
-                .rounded_full()
-                .bg(tx::TOKEN_BG_CARD)
-                .border_1()
-                .border_color(tx::TOKEN_GLASS_BORDER)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(32.0))
-                .text_color(tx::TOKEN_TEXT_TERTIARY)
-                .child("↓"),
-        )
-        .child(
-            div()
-                .text_size(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tx::TOKEN_TEXT_PRIMARY)
-                .mb(px(8.0))
-                .child("No Releases"),
-        )
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(tx::TOKEN_TEXT_SECONDARY)
-                .mb(px(24.0))
-                .max_w(px(260.0))
-                .line_height(relative(1.5))
-                .child("Configure projects to follow in preferences to see their releases"),
-        )
-        .child(
-            div()
-                .id("config-releases-btn")
-                .test_support()
-                .aria_label("Configure projects")
-                .cursor_pointer()
-                .px(px(20.0))
-                .py(px(10.0))
-                .mt(px(8.0))
-                .rounded(px(tx::RADIUS_MD))
-                .bg(tx::gradient_purple())
-                .text_color(white())
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Configure projects")
-                .on_click(|_, _, cx| {
-                    // TSX api.app.showPreferences(): opens (or focuses) the
-                    // preferences window (Task 21).
-                    crate::windows::prefs::PrefsWindow::open(cx);
-                }),
-        )
-        .into_any_element()
-}
-
-/// "N hidden — Show all" notice above the sections (TSX `dismissedNotice`,
-/// with its `release${count > 1 ? 's' : ''}` pluralization).
-fn dismissed_notice(
-    count: usize,
-    config: &Arc<ConfigStore>,
-    model: &Entity<RadarModel>,
-    _theme: &Theme,
-) -> AnyElement {
-    div()
-        .id("dismissed-releases-notice")
-        .test_support()
-        .aria_label(format!(
-            "{count} release{} hidden",
-            if count > 1 { "s" } else { "" }
-        ))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .px(px(16.0))
-        .py(px(10.0))
-        .mb(px(12.0))
-        .rounded(px(tx::RADIUS_MD))
-        .bg(tx::TOKEN_BG_CARD)
-        .border_1()
-        .border_color(tx::TOKEN_GLASS_BORDER)
-        .text_size(px(12.0))
-        .text_color(tx::TOKEN_TEXT_SECONDARY)
-        .child(format!(
-            "{count} release{} hidden",
-            if count > 1 { "s" } else { "" }
-        ))
-        .child(
-            div()
-                .id("restore-releases-btn")
-                .test_support()
-                .aria_label("Show all")
-                .cursor_pointer()
-                .px(px(10.0))
-                .py(px(4.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(tx::TOKEN_GLASS_BORDER)
-                .text_size(px(11.0))
-                .text_color(tx::TOKEN_TEXT_PRIMARY)
-                .hover(move |style| {
-                    style
-                        .bg(tx::TOKEN_BG_CARD_HOVER)
-                        .border_color(tx::TOKEN_ACCENT_PURPLE)
-                })
-                .child("Show all")
-                .on_click({
-                    let config = Arc::clone(config);
-                    let model = model.clone();
-                    move |_, _, cx| {
-                        model.update(cx, |model, cx| model.restore_releases(&config, cx));
-                    }
-                }),
-        )
         .into_any_element()
 }
 
@@ -594,7 +422,7 @@ pub fn render_tab(model: &Entity<RadarModel>, config: Arc<ConfigStore>, cx: &App
     // TSX: the whole tab shows the loading state until the first poll
     // settles (TS `data.isLoading` → `RadarSnapshot.loading`).
     if snapshot.loading {
-        return loading_state(theme);
+        return tabs::loading_state("releases-loading", "Loading releases...", theme);
     }
     // TSX `visibleReleases = data.releases.filter(r => !dismissedReleaseIds.includes(r.id))`.
     let dismissed: Vec<i64> = config.get().dismissed_releases.clone();
@@ -607,7 +435,14 @@ pub fn render_tab(model: &Entity<RadarModel>, config: Arc<ConfigStore>, cx: &App
 
     // TSX: the empty state wins over everything (including the notice).
     if visible.is_empty() && dismissed_count == 0 {
-        return empty_state(theme);
+        return tabs::empty_state(
+            "releases-empty",
+            "No Releases",
+            "Configure projects to follow in preferences to see their releases",
+            tabs::EmptyIcon::Releases,
+            Some(("config-releases-btn", "Configure projects")),
+            theme,
+        );
     }
 
     let mut root = div()
@@ -618,17 +453,31 @@ pub fn render_tab(model: &Entity<RadarModel>, config: Arc<ConfigStore>, cx: &App
         .w_full();
 
     if dismissed_count > 0 {
-        root = root.child(dismissed_notice(dismissed_count, &config, model, theme));
+        let restore_config = Arc::clone(&config);
+        let restore_model = model.clone();
+        root = root.child(tabs::dismissed_notice(
+            "dismissed-releases-notice",
+            "restore-releases-btn",
+            format!(
+                "{dismissed_count} release{} hidden",
+                if dismissed_count > 1 { "s" } else { "" }
+            ),
+            theme,
+            move |cx| {
+                restore_model.update(cx, |model, cx| model.restore_releases(&restore_config, cx));
+            },
+        ));
     }
 
     for (project, project_releases) in group_by_project(&visible) {
-        // index.html:3178-3185 — `var(--gradient-green)` icon background.
+        // index.html:3178-3185 — green icon box with the download-tray icon.
         let mut section = Section::new(
             SharedString::from(format!("section-releases-{project}")),
             project,
             project_releases.len(),
         )
-        .icon_color(tx::gradient_green());
+        .icon_color(tx::gradient_green())
+        .release_icon();
         for release in &project_releases {
             section = section.child(row(release, &config, model, theme));
         }

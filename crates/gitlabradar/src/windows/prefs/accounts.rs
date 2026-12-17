@@ -5,9 +5,7 @@
 //! TSX mapping (TSX wins where the brief differs — the list has NO active
 //! switch in the TSX port, just avatar letter / name / URL / delete):
 //! - List: `(name || 'G')[0].toUpperCase()` avatar div, name, instance URL,
-//!   delete button ("Account deleted" status after removal, no `confirm()`
-//!   in the port — a window-modal confirm does not exist in GPUI; removal
-//!   is immediate).
+//!   delete button with confirmation and "Account deleted" after removal.
 //! - Add form: name / instance URL (default `https://gitlab.com`) / token
 //!   (masked), placeholders verbatim; submit validates against
 //!   `/api/v4/user` first (bug-lot #4 behavior: gate on the validation
@@ -31,21 +29,29 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::state::{RadarModel, GITLAB_RUNTIME};
-use crate::windows::prefs::{form_group, page_header, section_title};
+use crate::windows::prefs::{
+    form_group, input_box, page_header, primary_button, secondary_button, section_title,
+    PrimarySize,
+};
+use crate::windows::theme_exact as tx;
 use gitlabradar_core::gitlab::GitLabClient;
 use gitlabradar_core::models::GitLabUser;
 use gitlabradar_core::store::AccountsStore;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Disableable as _, Theme};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::Theme;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, WeakEntity, Window,
+    div, px, white, AnyElement, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
 };
 
 /// How long the status line stays visible (TSX `setTimeout(…, 5000)`).
 const STATUS_VISIBLE: Duration = Duration::from_secs(5);
+
+/// Original 24×24 SVG paths from `AccountsPage.tsx`.
+const TRASH_ICON_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>"#;
+const USER_ICON_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>"#;
 
 /// Paste guard: `GitLabClient::new` panics on a token that is not a valid
 /// HTTP header value (interior control characters, non-ASCII) — on the main
@@ -107,6 +113,15 @@ impl AccountsPageView {
                 .placeholder("glpat-xxxxxxxxxxxx")
                 .masked(true)
         });
+        // Focus/blur repaint so the wrapper can show the purple focus ring.
+        for input in [&name_input, &url_input, &token_input, &reentry_input] {
+            cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         // One Keychain presence read per account, at mount — never per
         // render (see the `token_presence` field doc).
         let token_presence = accounts
@@ -223,8 +238,7 @@ impl AccountsPageView {
         }
     }
 
-    /// TSX `handleDeleteAccount` minus the window-modal `confirm` (see the
-    /// module doc): remove + status + poll.
+    /// Remove the account and its token only after explicit confirmation.
     fn remove_account(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.accounts.remove(id) {
             self.token_edit = None;
@@ -324,239 +338,371 @@ impl AccountsPageView {
 }
 
 impl Render for AccountsPageView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx);
+        let p = tx::palette(theme);
         let accounts = self.accounts.get_all();
         let submitting = self.submitting;
         let token_edit = self.token_edit.clone();
+        let name_focused = self.name_input.read(cx).focus_handle(cx).is_focused(window);
+        let url_focused = self.url_input.read(cx).focus_handle(cx).is_focused(window);
+        let token_focused = self
+            .token_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let reentry_focused = self
+            .reentry_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let has_status = self.status.is_some();
 
-        let status_line = self
-            .status
-            .as_ref()
-            .map(|(message, kind)| {
-                let color = match kind {
-                    StatusKind::Success => theme.colors.green,
-                    StatusKind::Error => theme.colors.red,
-                };
+        let status_line = self.status.as_ref().map(|(message, kind)| {
+            let (fg, bg, border) = match kind {
+                StatusKind::Success => (
+                    tx::TOKEN_ACCENT_GREEN,
+                    tx::TOKEN_ACCENT_GREEN.opacity(0.15),
+                    tx::TOKEN_ACCENT_GREEN.opacity(0.3),
+                ),
+                StatusKind::Error => (
+                    tx::TOKEN_ACCENT_RED,
+                    tx::TOKEN_ACCENT_RED.opacity(0.15),
+                    tx::TOKEN_ACCENT_RED.opacity(0.3),
+                ),
+            };
+            div()
+                .id("accounts-status")
+                .mt(px(32.0))
+                .mb(px(20.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .px(px(18.0))
+                .py(px(14.0))
+                .rounded(px(tx::RADIUS_MD))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .text_size(px(13.0))
+                .line_height(px(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .child(message.clone())
+                .into_any_element()
+        });
+
+        let mut list_children: Vec<AnyElement> = Vec::new();
+        if accounts.is_empty() {
+            list_children.push(
                 div()
-                    .id("accounts-status")
-                    .mb_2()
-                    .rounded_sm()
+                    .id("accounts-empty")
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .text_center()
+                    .py(px(40.0))
+                    .px(px(24.0))
+                    .bg(p.prefs_card)
                     .border_1()
-                    .border_color(color)
-                    .text_color(color)
-                    .px_2()
-                    .py_1()
-                    .text_size(px(12.0))
-                    .child(message.clone())
-                    .into_any_element()
-            })
-            .unwrap_or_else(|| div().into_any_element());
-
-        let list: Vec<gpui_kit::AnyElement> = if accounts.is_empty() {
-            vec![div()
-                .id("accounts-empty")
-                .px_3()
-                .py_4()
-                .text_size(px(12.0))
-                .text_color(theme.colors.muted_foreground)
-                .child("No accounts configured")
-                .into_any_element()]
+                    .border_dashed()
+                    .border_color(p.border)
+                    .rounded(px(tx::RADIUS_LG))
+                    .text_size(px(13.0))
+                    .line_height(px(16.0))
+                    .text_color(p.secondary)
+                    .child(div().mb(px(16.0)).opacity(0.5).child(tx::icon(
+                        USER_ICON_SVG,
+                        48.0,
+                        p.tertiary,
+                    )))
+                    .child("No accounts configured")
+                    .into_any_element(),
+            );
         } else {
-            accounts
-                .iter()
-                .enumerate()
-                .flat_map(|(ix, account)| {
-                    let weak: WeakEntity<Self> = cx.entity().downgrade();
-                    let has_token = self.token_presence.contains(&account.id);
-                    let account_id = account.id.clone();
-                    let mut rows = vec![div()
-                        .id(SharedString::from(format!("account-{ix}")))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
-                        .child(
-                            // TSX `.account-avatar`: letter, no <img> ever.
-                            div()
-                                .id(SharedString::from(format!("account-avatar-{ix}")))
-                                .size(px(28.0))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(theme.colors.primary)
-                                .text_color(theme.colors.primary_foreground)
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(
-                                    account
-                                        .name
-                                        .chars()
-                                        .next()
-                                        .unwrap_or('G')
-                                        .to_uppercase()
-                                        .to_string(),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(account.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(theme.colors.muted_foreground)
-                                        .child(account.instance_url.clone()),
-                                ),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("account-delete-{ix}")))
-                                .label("Delete")
-                                .ghost()
-                                .on_click(move |_, _, cx| {
-                                    let _ = weak.update(cx, |page, cx| {
-                                        page.remove_account(&account_id, cx)
-                                    });
-                                })
-                                .into_any_element(),
-                        )
-                        .into_any_element()];
-                    if !has_token {
-                        let weak = cx.entity().downgrade();
-                        let account_id = account.id.clone();
-                        let mut tokenless = div()
-                            .id(SharedString::from(format!("account-tokenless-{ix}")))
-                            .aria_label("Token required — edit to re-enter")
-                            .test_support()
-                            .px_3()
-                            .pb_2()
+            let total = accounts.len();
+            for (ix, account) in accounts.iter().enumerate() {
+                let has_token = self.token_presence.contains(&account.id);
+                let delete_group = SharedString::from(format!("account-delete-{ix}"));
+                let weak_delete: WeakEntity<Self> = cx.entity().downgrade();
+                let delete_id = account.id.clone();
+                let mut item = div()
+                    .id(SharedString::from(format!("account-{ix}")))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.0))
+                    .p(px(16.0))
+                    .bg(p.prefs_card)
+                    .border_1()
+                    .border_color(p.border)
+                    .rounded(px(tx::RADIUS_LG))
+                    .hover(|s| {
+                        s.bg(p.prefs_card_hover)
+                            .border_color(tx::TOKEN_ACCENT_PURPLE.opacity(0.2))
+                    })
+                    .child(
+                        // TSX `.account-avatar`: letter, no <img> ever.
+                        div()
+                            .id(SharedString::from(format!("account-avatar-{ix}")))
+                            .size(px(48.0))
+                            .flex_shrink_0()
+                            .rounded(px(tx::RADIUS_MD))
+                            .bg(tx::gradient_purple())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(white())
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(18.0))
+                            .line_height(px(22.0))
+                            .shadow(vec![tx::shadow(4.0, 12.0, tx::TOKEN_ACCENT_PURPLE_GLOW)])
+                            .child(
+                                account
+                                    .name
+                                    .chars()
+                                    .next()
+                                    .unwrap_or('G')
+                                    .to_uppercase()
+                                    .to_string(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.colors.yellow)
-                                    .child("Token required — edit to re-enter"),
-                            );
-                        if token_edit.as_deref() != Some(account.id.as_str()) {
-                            tokenless = tokenless.child(
-                                Button::new(SharedString::from(format!("account-token-edit-{ix}")))
-                                    .label("Enter token")
-                                    .ghost()
-                                    .on_click(move |_, window, cx| {
-                                        let _ = weak.update(cx, |page, cx| {
-                                            page.open_token_edit(account_id.clone(), window, cx)
-                                        });
-                                    }),
-                            );
-                        }
-                        rows.push(tokenless.into_any_element());
-                        if token_edit.as_deref() == Some(account.id.as_str()) {
-                            let weak = cx.entity().downgrade();
-                            rows.push(
+                                    .mb(px(4.0))
+                                    .text_size(px(15.0))
+                                    .line_height(px(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.primary)
+                                    .child(account.name.clone()),
+                            )
+                            .child(
                                 div()
-                                    .id(SharedString::from(format!("account-token-form-{ix}")))
-                                    .px_3()
-                                    .pb_2()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(Input::new(&self.reentry_input))
-                                            .into_any_element(),
-                                    )
-                                    .child(
-                                        Button::new(SharedString::from(format!(
-                                            "account-token-save-{ix}"
-                                        )))
-                                        .label(if submitting {
-                                            "Validating..."
-                                        } else {
-                                            "Save token"
-                                        })
-                                        .primary()
-                                        .disabled(submitting)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = weak.update(cx, |page, cx| page.save_token(cx));
-                                        })
-                                        .into_any_element(),
-                                    )
-                                    .into_any_element(),
-                            );
-                        }
-                    }
-                    rows
-                })
-                .collect()
-        };
+                                    .text_size(px(12.0))
+                                    .line_height(px(16.0))
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(p.secondary)
+                                    .truncate()
+                                    .child(account.instance_url.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("account-delete-{ix}")))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Delete")
+                            .group(delete_group.clone())
+                            .p(px(10.0))
+                            .flex_shrink_0()
+                            .rounded(px(tx::RADIUS_SM))
+                            .bg(p.input)
+                            .border_1()
+                            .border_color(p.border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| {
+                                s.bg(tx::TOKEN_ACCENT_RED)
+                                    .border_color(tx::TOKEN_ACCENT_RED)
+                                    .shadow(vec![tx::shadow(4.0, 12.0, tx::TOKEN_ACCENT_RED_GLOW)])
+                            })
+                            .child(
+                                tx::icon(TRASH_ICON_SVG, 16.0, p.tertiary)
+                                    .group_hover(delete_group, |s| s.text_color(white())),
+                            )
+                            .on_click(move |_, window, cx| {
+                                let answer = window.prompt(
+                                    gpui_kit::PromptLevel::Warning,
+                                    "Delete this account?",
+                                    None,
+                                    &[
+                                        gpui_kit::PromptButton::cancel("Cancel"),
+                                        gpui_kit::PromptButton::ok("Delete"),
+                                    ],
+                                    cx,
+                                );
+                                let id = delete_id.clone();
+                                let page = weak_delete.clone();
+                                cx.spawn(async move |cx| {
+                                    if let Ok(1) = answer.await {
+                                        let _ = page
+                                            .update(cx, |page, cx| page.remove_account(&id, cx));
+                                    }
+                                })
+                                .detach();
+                            }),
+                    );
+                if ix + 1 < total {
+                    item = item.mb(px(12.0));
+                }
+                list_children.push(item.into_any_element());
 
+                if !has_token {
+                    let weak_edit = cx.entity().downgrade();
+                    let edit_id = account.id.clone();
+                    let mut tokenless = div()
+                        .id(SharedString::from(format!("account-tokenless-{ix}")))
+                        .test_support()
+                        .aria_label("Token required — edit to re-enter")
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .px(px(16.0))
+                        .py(px(8.0))
+                        .mb(px(12.0))
+                        .rounded(px(tx::RADIUS_MD))
+                        .bg(p.input)
+                        .border_1()
+                        .border_color(tx::TOKEN_ACCENT_ORANGE.opacity(0.3))
+                        .text_size(px(12.0))
+                        .line_height(px(16.0))
+                        .text_color(tx::TOKEN_ACCENT_ORANGE)
+                        .child("Token required — edit to re-enter");
+                    if token_edit.as_deref() != Some(account.id.as_str()) {
+                        tokenless = tokenless.child(secondary_button(
+                            SharedString::from(format!("account-token-edit-{ix}")),
+                            "Enter token",
+                            theme,
+                            move |_, window, cx| {
+                                let edit_id = edit_id.clone();
+                                let _ = weak_edit.update(cx, |page, cx| {
+                                    page.open_token_edit(edit_id, window, cx)
+                                });
+                            },
+                        ));
+                    }
+                    list_children.push(tokenless.into_any_element());
+                    if token_edit.as_deref() == Some(account.id.as_str()) {
+                        let weak_save = cx.entity().downgrade();
+                        list_children.push(
+                            div()
+                                .id(SharedString::from(format!("account-token-form-{ix}")))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .px(px(16.0))
+                                .pb(px(12.0))
+                                .mb(px(12.0))
+                                .child(div().flex_1().min_w_0().child(input_box(
+                                    &self.reentry_input,
+                                    reentry_focused,
+                                    theme,
+                                    16.0,
+                                )))
+                                .child(primary_button(
+                                    SharedString::from(format!("account-token-save-{ix}")),
+                                    if submitting {
+                                        "Validating..."
+                                    } else {
+                                        "Save token"
+                                    },
+                                    PrimarySize::Standard,
+                                    !submitting,
+                                    theme,
+                                    move |_, _, cx| {
+                                        let _ =
+                                            weak_save.update(cx, |page, cx| page.save_token(cx));
+                                    },
+                                ))
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+        }
+
+        let weak_add: WeakEntity<Self> = cx.entity().downgrade();
         div()
             .id("prefs-accounts")
-            .size_full()
-            .p_4()
-            .max_w(px(640.0))
+            .w_full()
+            .max_w(px(480.0))
+            .flex()
+            .flex_col()
             .child(page_header(
                 "GitLab Accounts",
                 "Manage your GitLab connections to track your merge requests and pipelines.",
                 theme,
             ))
-            .child(status_line)
+            .children(status_line)
+            .child(
+                div()
+                    .id("accounts-list")
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .when(!has_status, |d| d.mt(px(32.0)))
+                    .children(list_children),
+            )
+            .child(section_title("New account", theme))
+            .child(div().mb(px(20.0)).child(form_group(
+                "Account name",
+                input_box(&self.name_input, name_focused, theme, 16.0),
+                None,
+                theme,
+            )))
+            .child(div().mb(px(20.0)).child(form_group(
+                "Instance URL",
+                input_box(&self.url_input, url_focused, theme, 16.0),
+                Some("URL of your GitLab instance (gitlab.com or self-hosted)"),
+                theme,
+            )))
             .child(
                 div()
                     .w_full()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.colors.border)
-                    .bg(theme.colors.popover)
-                    .overflow_hidden()
-                    .children(list),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .mb(px(8.0))
+                            .text_size(px(12.0))
+                            .line_height(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.secondary)
+                            .child("PERSONAL ACCESS TOKEN"),
+                    )
+                    .child(input_box(&self.token_input, token_focused, theme, 16.0))
+                    .child(
+                        div()
+                            .mt(px(6.0))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .text_size(px(11.0))
+                            .line_height(px(15.4))
+                            .text_color(p.tertiary)
+                            .child("Create a token with scope: ")
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("api"))
+                            .child(" (required for assign & reviewer actions)"),
+                    ),
             )
-            .child(section_title("New account", theme))
-            .child(form_group(
-                "Account name",
-                div().child(Input::new(&self.name_input)).into_any_element(),
-                None,
-                theme,
-            ))
-            .child(form_group(
-                "Instance URL",
-                div().child(Input::new(&self.url_input)).into_any_element(),
-                Some("URL of your GitLab instance (gitlab.com or self-hosted)"),
-                theme,
-            ))
-            .child(form_group(
-                "Personal access token",
+            .child(
                 div()
-                    .child(Input::new(&self.token_input))
-                    .into_any_element(),
-                Some("Create a token with scope: api (required for assign & reviewer actions)"),
-                theme,
-            ))
-            .child({
-                let weak: WeakEntity<Self> = cx.entity().downgrade();
-                Button::new("add-account-btn")
-                    .label(if submitting {
-                        "Validating..."
-                    } else {
-                        "Add account"
-                    })
-                    .primary()
-                    .disabled(submitting)
-                    .on_click(move |_, _, cx| {
-                        let _ = weak.update(cx, AccountsPageView::submit_add);
-                    })
-                    .into_any_element()
-            })
-            .into_element()
+                    .mt(px(24.0))
+                    .flex()
+                    .gap(px(12.0))
+                    .child(primary_button(
+                        "add-account-btn",
+                        if submitting {
+                            "Validating..."
+                        } else {
+                            "Add account"
+                        },
+                        PrimarySize::Standard,
+                        !submitting,
+                        theme,
+                        move |_, _, cx| {
+                            let _ = weak_add.update(cx, AccountsPageView::submit_add);
+                        },
+                    )),
+            )
     }
 }
 #[cfg(test)]
@@ -916,9 +1062,8 @@ mod tests {
         .expect("window alive");
     }
 
-    /// Delete removes the account AND its backend token.
     #[gpui_kit::test]
-    fn delete_removes_account_and_token(cx: &mut TestAppContext) {
+    fn only_confirmed_deletion_removes_account_and_token(cx: &mut TestAppContext) {
         let (tokens, accounts) = {
             let tokens = TestTokens::default();
             let store =
@@ -929,13 +1074,25 @@ mod tests {
         let added = accounts
             .add("Work", "http://localhost:1", "glpat-gone")
             .expect("add");
-        let (window, _model) = open(cx, "delete", Arc::clone(&accounts));
-        cx.update_window(window.into(), |_, window, cx| {
-            window.render_frame(cx);
-            window.click(element_id("account-delete-0"), cx);
-            window.render_frame(cx);
-        })
-        .expect("window alive");
+        let (window, model) = open(cx, "delete", Arc::clone(&accounts));
+        let click_delete = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.click(element_id("account-delete-0"), cx);
+            })
+            .expect("window alive");
+        };
+        click_delete(cx);
+        assert!(accounts.get_by_id(&added.id).is_some());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(accounts.get_by_id(&added.id).is_some());
+        assert_eq!(tokens.entry(&added.id).as_deref(), Some("glpat-gone"));
+        assert_eq!(model.read_with(cx, |m, _| m.refresh_requests()), 0);
+        click_delete(cx);
+        cx.simulate_prompt_answer("Delete");
+        cx.run_until_parked();
+        assert_eq!(model.read_with(cx, |m, _| m.refresh_requests()), 1);
         assert!(accounts.get_all().is_empty());
         assert_eq!(tokens.entry(&added.id), None, "backend token deleted");
         cx.update_window(window.into(), |root, _window, cx| {

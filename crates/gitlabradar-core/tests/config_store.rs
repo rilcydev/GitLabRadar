@@ -38,8 +38,8 @@ fn defaults_match_ts_default_config() {
         dismissed_releases: Vec::new(),
         view_mode: ViewMode::Developer,
         untag_excluded_project_ids: Vec::new(),
-        menubar_window_width: 420.0,
-        menubar_window_height: 560.0,
+        menubar_window_width: 500.0,
+        menubar_window_height: 650.0,
     };
     assert_eq!(*store.get(), expected);
 }
@@ -64,8 +64,8 @@ fn partial_legacy_file_parses_with_defaults() {
     assert_eq!(config.view_mode, ViewMode::Developer);
     assert!(config.watched_project_ids.is_empty());
     assert_eq!(config.notifications, default_notifications());
-    assert_eq!(config.menubar_window_width, 420.0);
-    assert_eq!(config.menubar_window_height, 560.0);
+    assert_eq!(config.menubar_window_width, 500.0);
+    assert_eq!(config.menubar_window_height, 650.0);
 }
 
 /// Brief Step 1: update sets a value and the file on disk round-trips camelCase.
@@ -76,8 +76,8 @@ fn update_persists_camel_case_round_trip() {
 
     store.update(|config| {
         config.refresh_interval = 45_000;
-        config.menubar_window_width = 500.0;
-        config.menubar_window_height = 650.0;
+        config.menubar_window_width = 420.0;
+        config.menubar_window_height = 560.0;
     });
 
     // Visible immediately through get().
@@ -93,14 +93,14 @@ fn update_persists_camel_case_round_trip() {
     assert_eq!(on_disk["notifications"]["pipelineFailed"], true);
     assert_eq!(on_disk["notifications"]["pipelineStarted"], false);
     // Task 15: popup window size round-trips as camelCase numbers.
-    assert_eq!(on_disk["menubarWindowWidth"], 500.0);
-    assert_eq!(on_disk["menubarWindowHeight"], 650.0);
+    assert_eq!(on_disk["menubarWindowWidth"], 420.0);
+    assert_eq!(on_disk["menubarWindowHeight"], 560.0);
 
     // And a fresh load reads it back.
     let reloaded = ConfigStore::load(dir.path()).unwrap();
     assert_eq!(reloaded.get().refresh_interval, 45_000);
-    assert_eq!(reloaded.get().menubar_window_width, 500.0);
-    assert_eq!(reloaded.get().menubar_window_height, 650.0);
+    assert_eq!(reloaded.get().menubar_window_width, 420.0);
+    assert_eq!(reloaded.get().menubar_window_height, 560.0);
 }
 
 #[test]
