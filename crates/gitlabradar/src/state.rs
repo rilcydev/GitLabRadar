@@ -94,11 +94,6 @@ pub struct RadarModel {
     /// refresh-interval and interface-mode selects; TS restarts on both).
     interval_restarts: Cell<u64>,
     /// Same observability contract for the preferences window's
-    /// "Send a test notification" button ([`Self::send_test_notification`],
-    /// TS `APP_SEND_TEST_NOTIFICATION`). Task 22 replaces the stub with the
-    /// real notification send.
-    test_notification_requests: Cell<u64>,
-    /// Same observability contract for the preferences window's
     /// "Check for updates" button ([`Self::request_update_check`], TS
     /// `APP_GET_AVAILABLE_UPDATE`). Task 22 fills `update_info` from the
     /// real check.
@@ -279,7 +274,7 @@ impl RadarModel {
     /// then every six hours).
     pub fn new(polling: PollingHandle, config: Arc<ConfigStore>, cx: &mut Context<Self>) -> Self {
         let mut model = Self::seeded(polling);
-        model.sink = Arc::new(OsSink);
+        model.sink = Arc::new(OsSink(cx.background_executor().clone()));
         model.update_fetch =
             Arc::new(|| Box::pin(async { fetch_latest_release(&UPDATE_CLIENT).await }));
         model.spawn_pump(config, cx);
@@ -311,7 +306,6 @@ impl RadarModel {
             add_reviewer_requests: Cell::new(0),
             untag_refresh_requests: Cell::new(0),
             interval_restarts: Cell::new(0),
-            test_notification_requests: Cell::new(0),
             update_check_requests: Cell::new(0),
             notes_panel: None,
             member_picker: None,
@@ -942,12 +936,6 @@ impl RadarModel {
         self.interval_restarts.get()
     }
 
-    /// How many test-notification requests ([`Self::send_test_notification`])
-    /// went through this model.
-    pub fn test_notification_requests(&self) -> u64 {
-        self.test_notification_requests.get()
-    }
-
     /// How many update checks ([`Self::request_update_check`]) went through
     /// this model.
     pub fn update_check_requests(&self) -> u64 {
@@ -966,10 +954,8 @@ impl RadarModel {
     /// Preferences "Send a test notification" (TS `APP_SEND_TEST_NOTIFICATION`,
     /// handlers.ts:388). Deliberately NOT gated by the notification config —
     /// its whole purpose is proving macOS delivers (TS `sendTestNotification`).
-    pub fn send_test_notification(&self) {
-        self.test_notification_requests
-            .set(self.test_notification_requests.get() + 1);
-        self.sink.dispatch(&Notice::test());
+    pub fn send_test_notification(&self) -> gpui_kit::Task<Result<(), String>> {
+        self.sink.dispatch(Notice::test())
     }
 
     /// Preferences "Check for updates" (TS `APP_GET_AVAILABLE_UPDATE`): an
@@ -1145,7 +1131,13 @@ impl RadarModel {
                     body,
                     url: notify::event_url(&event).map(str::to_owned),
                 };
-                self.sink.dispatch(&notice);
+                let delivery = self.sink.dispatch(notice);
+                cx.spawn(async move |_, _| {
+                    if let Err(error) = delivery.await {
+                        eprintln!("gitlabradar: notification failed: {error}");
+                    }
+                })
+                .detach();
             }
         }
     }

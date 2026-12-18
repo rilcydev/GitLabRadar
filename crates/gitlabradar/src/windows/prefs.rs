@@ -136,9 +136,12 @@ impl PrefsWindow {
             let Ok((_handle, view)) = task.await else {
                 return;
             };
-            let view = view.downgrade();
+            let prefs = PrefsWindow {
+                view: view.downgrade(),
+            };
             cx.update(move |cx| {
-                cx.set_global(PrefsGlobal(Some(PrefsWindow { view })));
+                prefs.focus(cx);
+                cx.set_global(PrefsGlobal(Some(prefs)));
             });
         })
         .detach();
@@ -238,6 +241,16 @@ impl PrefsView {
     }
 
     fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A status-menu action can leave another app active. Raise this
+        // window even while activation is pending, without making it float.
+        cx.activate(true);
+        #[cfg(target_os = "macos")]
+        if let Some(native) = super::ns_window(window) {
+            if native.isMiniaturized() {
+                native.deminiaturize(None);
+            }
+            native.orderFrontRegardless();
+        }
         window.activate_window();
         window.focus(&self.focus, cx);
     }

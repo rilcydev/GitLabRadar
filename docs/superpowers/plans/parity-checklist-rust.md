@@ -74,20 +74,15 @@ actually *display* a notification. See 2.2 and box group 4.10.
   floor. It has not been tested on anything older than the build machine
   (macOS 26); lower it only if you have evidence the binary runs there.
 
-### 2.2 The open question this checklist must answer: macOS 26 notifications
+### 2.2 Testing notifications on macOS
 
-The TS `notifications.ts` header documented that Electron 42+ delivers macOS
-notifications through UNNotification, which **requires a code-signed app**,
-and that whether *ad-hoc* signing satisfies it could not be settled without a
-Mac. The Rust app uses `mac-notification-sys` (same UNNotification framework)
-and ships ad-hoc signed for exactly this reason.
+Use the installed app for this check. **Send a test notification** bypasses
+GitLab event filters, but not macOS permissions. If prompted, choose whether
+to allow notifications. A refusal or submission error appears next to the button.
 
-**Box 4.10 (Send test → banner appears on the packaged app) is therefore the
-single most consequential line in this document.** If the banner never
-appears, the whole notification feature is dead-on-arrival on macOS 26 and
-the fix is probably a real signing identity — everything else in the rewrite
-can still be accepted, but that box stays unticked and decides Task 24's
-ship/no-ship for notifications.
+“Sent to macOS” means macOS accepted the request. If no banner appears, check
+System Settings → Notifications → GitLabRadar for the alert style, and check
+whether Focus is silencing notifications. Confirm the banner itself in 4.10.
 
 ## 3. Before you start
 
@@ -244,12 +239,11 @@ ship/no-ship for notifications.
       outside the popup hides the window.
 - [ ] Cmd+R refreshes the popup data.
 
-### 4.10 Notifications — the macOS 26 question (packaged app ONLY)
+### 4.10 Notifications (packaged app ONLY)
 
-- [ ] Preferences → General → "Test notifications" (Send test) → **a banner
-      actually appears** from GitLabRadar. If nothing appears, check Console
-      for UNNotification/signature complaints and record them — this is the
-      answer to the open question in 2.2.
+- [ ] Preferences → General → "Send a test notification" → **a banner
+      actually appears** from GitLabRadar with Preferences still frontmost.
+      If nothing appears, note the status beside the button and see 2.2.
 - [ ] A real trigger (assigned MR / failed pipeline, with fresh token) also
       produces a banner exactly once per MR/pipeline (dedup cache).
 - [ ] Clicking a banner focuses or opens the relevant surface (no crash, no

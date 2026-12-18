@@ -7,17 +7,9 @@
 //! - [`gate`] — pure: event + [`NotificationConfig`] → notification copy
 //!   (titles/bodies verbatim from notifications.ts) or `None` when the
 //!   master switch or the per-kind toggle is off.
-//! - [`dispatch`] — OS: `mac_notification_sys` delivery on a background
-//!   thread (`send_notification` blocks up to ~2 s for delivery
-//!   confirmation, and `wait_for_click` blocks until the notification is
-//!   clicked or auto-dismissed — never on the GPUI main thread).
-//!
-//! Click-to-open IS supported by the crate: `wait_for_click(true)` +
-//! `NotificationResponse::Click` fires when the user clicks the notification
-//! contents, and we open the event's web URL there (`open <url>`, the
-//! `shell.openExternal` equivalent). If the click never arrives (auto-dismiss
-//! or a macOS build where the activation is swallowed), nothing happens —
-//! no send-time fake open, per the controller ruling.
+//! - [`NotificationSink::dispatch`] — submit asynchronously to macOS. The
+//!   result indicates whether the system accepted the request, not whether
+//!   Focus or the user's alert settings allowed a banner.
 //!
 //! The [`NotificationSink`] trait exists so the GPUI state bridge
 //! ([`crate::state::RadarModel`]) is testable headlessly: production uses
@@ -25,6 +17,12 @@
 
 use gitlabradar_core::models::NotificationConfig;
 use gitlabradar_core::notifications::RadarEvent;
+use gpui_kit::{BackgroundExecutor, Task};
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::install_delegate;
 
 /// A gated notification ready for delivery: exact TS copy plus the web URL
 /// to open on click (mirrors `notification.on('click', () =>
@@ -109,91 +107,33 @@ pub fn event_url(event: &RadarEvent) -> Option<&str> {
 /// Where gated notifications go. Production: [`OsSink`]. Tests: a recording
 /// stub, so the pump wiring is observable without macOS delivery.
 pub trait NotificationSink: Send + Sync {
-    fn dispatch(&self, notice: &Notice);
+    fn dispatch(&self, notice: Notice) -> Task<Result<(), String>>;
 }
 
-/// Inert sink for test seeding ([`crate::state::RadarModel::seeded`]):
-/// headless tests default to no OS side effects.
+/// Inert sink for headless models, which must not contact macOS.
 pub(crate) struct NullSink;
 
 impl NotificationSink for NullSink {
-    fn dispatch(&self, _notice: &Notice) {}
-}
-
-/// Production sink: real macOS delivery (log-only off macOS — the port
-/// targets macOS; the log keeps the limitation observable, it never fakes a
-/// send).
-pub struct OsSink;
-
-impl NotificationSink for OsSink {
-    fn dispatch(&self, notice: &Notice) {
-        #[cfg(target_os = "macos")]
-        {
-            // Owned copies: the `Notification` builder borrows its strings,
-            // and the delivery thread must own everything it touches.
-            let title = notice.title.clone();
-            let body = notice.body.clone();
-            let url = notice.url.clone();
-            let _ = std::thread::Builder::new()
-                .name("gitlabradar-notify".into())
-                .spawn(move || {
-                    init_application();
-                    let mut notification = mac_notification_sys::Notification::new();
-                    notification
-                        .title(&title)
-                        .message(&body)
-                        // TS `silent: false` — the default sound plays.
-                        .sound(mac_notification_sys::Sound::Default);
-                    if url.is_some() {
-                        // Click-to-open: this send blocks until the user
-                        // clicks (→ open the URL) or the notification
-                        // auto-dismisses (→ nothing; never a send-time open).
-                        notification.wait_for_click(true);
-                    }
-                    match notification.send() {
-                        Ok(mac_notification_sys::NotificationResponse::Click) => {
-                            if let Some(url) = url {
-                                open_url(&url);
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            // TS `showNotification`'s `failed` handler: make
-                            // a silent macOS refusal observable.
-                            eprintln!("gitlabradar: notification failed to display: {err}");
-                        }
-                    }
-                });
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            eprintln!(
-                "gitlabradar: notifications unsupported on this platform: {} / {}",
-                notice.title, notice.body
-            );
-        }
+    fn dispatch(&self, _notice: Notice) -> Task<Result<(), String>> {
+        Task::ready(Err("Notifications are unavailable in headless mode.".into()))
     }
 }
 
-/// `set_application` must run once before the first delivery; the crate
-/// would otherwise default to the running context's bundle id. Preferring
-/// `GitLabRadar`'s installed bundle id (when the packaged app exists)
-/// delivers under the app's own identity; without one the crate falls back
-/// to its default, same as the TS dev build.
-#[cfg(target_os = "macos")]
-fn init_application() {
-    use std::sync::Once;
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        let bundle = mac_notification_sys::get_bundle_identifier_or_default("GitLabRadar");
-        // The crate's send cannot observe a macOS refusal (a denied legacy
-        // connection still returns `Ok(None)`), so the delivering identity
-        // is logged once — the Task 22 on-macOS pass showed macOS 26
-        // denying the NSUserNotification "legacy client" connection for
-        // every bundle identity (banner never shows; see the task report).
-        eprintln!("gitlabradar: notifications delivered as bundle '{bundle}'");
-        let _ = mac_notification_sys::set_application(&bundle);
-    });
+/// Keep notification service IPC off the GPUI thread.
+pub struct OsSink(pub BackgroundExecutor);
+
+impl NotificationSink for OsSink {
+    fn dispatch(&self, notice: Notice) -> Task<Result<(), String>> {
+        #[cfg(target_os = "macos")]
+        {
+            self.0.spawn(macos::deliver(notice))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = notice;
+            Task::ready(Err("Notifications require macOS.".into()))
+        }
+    }
 }
 
 /// `shell.openExternal`: hand the URL to the OS.

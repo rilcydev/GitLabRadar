@@ -107,6 +107,11 @@ fn run() -> ExitCode {
     }
     let theme = config.get().theme;
 
+    // macOS holds a weak delegate. Register before launch completes so a
+    // notification click can also start the app and open its GitLab page.
+    #[cfg(target_os = "macos")]
+    let _notification_delegate = gitlabradar::notify::install_delegate();
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {

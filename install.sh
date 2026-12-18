@@ -85,7 +85,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   echo "==> [dry-run] Would install to ${APP_PATH}:"
   echo "    [ -d '${APP_PATH}' ] && killall '${APP_NAME}' && rm -rf '${APP_PATH}'"
   echo "    hdiutil attach -nobrowse -readonly '${SRC_DMG}'"
-  echo "    cp -R '<mount>/${APP_NAME}.app' '${INSTALL_DIR}/' && hdiutil detach <mount>"
+  echo "    (umask 022; cp -R '<mount>/${APP_NAME}.app' '${INSTALL_DIR}/') && hdiutil detach <mount>"
   echo "    xattr -cr '${APP_PATH}'"
   [ "$NO_LAUNCH" -eq 0 ] && echo "    open '${APP_PATH}'"
   echo ""
@@ -123,7 +123,8 @@ if [ -d "$APP_PATH" ]; then
 fi
 
 echo "==> Installing to ${INSTALL_DIR}..."
-cp -R "${MOUNT_DIR}/${APP_NAME}.app" "$INSTALL_DIR/"
+# Keep the signed app readable by system services even with a private umask.
+(umask 022; cp -R "${MOUNT_DIR}/${APP_NAME}.app" "$INSTALL_DIR/")
 cleanup
 trap - EXIT
 [ -n "$LOCAL_DMG" ] || rm -f "$SRC_DMG"

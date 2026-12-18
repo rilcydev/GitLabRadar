@@ -137,6 +137,13 @@ fn option_ix<const N: usize>(options: &[(&str, &str); N], value: &str) -> usize 
     options.iter().position(|(v, _)| *v == value).unwrap_or(0)
 }
 
+enum NotificationTest {
+    Idle,
+    Sending,
+    Accepted,
+    Failed(SharedString),
+}
+
 /// The General page entity.
 pub struct GeneralPageView {
     config: Arc<ConfigStore>,
@@ -146,6 +153,7 @@ pub struct GeneralPageView {
     /// The last failed launch-at-login toggle, surfaced inline (Task 22:
     /// errors are not silent). Cleared by the next successful toggle.
     launch_error: Option<String>,
+    notification_test: NotificationTest,
     /// Command surface: cadence restarts, test notification, update check.
     model: Entity<RadarModel>,
     /// The four selects hold their own open/selection state; confirmed
@@ -267,6 +275,7 @@ impl GeneralPageView {
             config,
             login,
             launch_error: None,
+            notification_test: NotificationTest::Idle,
             model,
             theme_select,
             view_mode_select,
@@ -345,10 +354,21 @@ impl GeneralPageView {
         cx.notify();
     }
 
-    fn send_test_notification(&self, cx: &mut Context<Self>) {
-        self.model
-            .update(cx, |model, _| model.send_test_notification());
+    fn send_test_notification(&mut self, cx: &mut Context<Self>) {
+        self.notification_test = NotificationTest::Sending;
         cx.notify();
+        let delivery = self.model.read(cx).send_test_notification();
+        cx.spawn(async move |page, cx| {
+            let result = delivery.await;
+            let _ = page.update(cx, |page, cx| {
+                page.notification_test = match result {
+                    Ok(()) => NotificationTest::Accepted,
+                    Err(error) => NotificationTest::Failed(error.into()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn request_update_check(&self, cx: &mut Context<Self>) {
@@ -582,6 +602,18 @@ impl Render for GeneralPageView {
             })
             .collect();
         let weak_test = page.clone();
+        let (message, color): (SharedString, _) = match &self.notification_test {
+            NotificationTest::Idle => (
+                "Send a sample notification to check that macOS delivers them".into(),
+                p.tertiary,
+            ),
+            NotificationTest::Sending => ("Sending…".into(), p.secondary),
+            NotificationTest::Accepted => (
+                "Sent to macOS. No banner? Check Notifications and Focus.".into(),
+                p.secondary,
+            ),
+            NotificationTest::Failed(error) => (error.clone(), tx::TOKEN_ACCENT_RED),
+        };
         notification_rows.push(
             div()
                 .id("send-test-notification-row")
@@ -609,19 +641,20 @@ impl Render for GeneralPageView {
                         )
                         .child(
                             div()
+                                .id("test-notification-status")
+                                .test_support()
+                                .aria_label(message.clone())
                                 .text_size(px(12.0))
                                 .line_height(px(15.0))
-                                .text_color(p.tertiary)
-                                .child(
-                                    "Send a sample notification to check that macOS delivers them",
-                                ),
+                                .text_color(color)
+                                .child(message),
                         ),
                 )
                 .child(primary_button(
                     "send-test-notification-btn",
                     "Send a test notification",
                     PrimarySize::Compact,
-                    true,
+                    !matches!(self.notification_test, NotificationTest::Sending),
                     theme,
                     move |_, _, cx| {
                         let _ = weak_test.update(cx, |page, cx| page.send_test_notification(cx));
@@ -851,15 +884,22 @@ mod tests {
         }
     }
 
-    fn open(
-        cx: &mut TestAppContext,
-        name: &str,
-    ) -> (
+    type GeneralFixture = (
         WindowHandle<GeneralHost>,
         std::path::PathBuf,
         Entity<RadarModel>,
         Arc<StubLoginItem>,
-    ) {
+    );
+
+    fn open(cx: &mut TestAppContext, name: &str) -> GeneralFixture {
+        open_with_sink(cx, name, Arc::new(crate::notify::NullSink))
+    }
+
+    fn open_with_sink(
+        cx: &mut TestAppContext,
+        name: &str,
+        sink: Arc<dyn crate::notify::NotificationSink>,
+    ) -> GeneralFixture {
         cx.update(gpui_kit::init);
         let dir = data_dir(name);
         let config = Arc::new(ConfigStore::load(&dir).expect("config store loads"));
@@ -869,7 +909,7 @@ mod tests {
         );
         let handle =
             gitlabradar_core::polling::spawn_with(Arc::clone(&accounts), Arc::clone(&config));
-        let model = cx.new(|_| RadarModel::seeded(handle));
+        let model = cx.new(|_| RadarModel::seeded_with_sink(handle, sink));
         let login = Arc::new(StubLoginItem::new());
         let window = {
             let config = Arc::clone(&config);
@@ -1029,25 +1069,50 @@ mod tests {
         .expect("window alive");
     }
 
-    /// The two stub buttons dispatch through the model (Task 22 replaces
-    /// the stubs; the counters observe the dispatch).
     #[gpui_kit::test]
-    fn stub_buttons_dispatch_through_model(cx: &mut TestAppContext) {
-        let (window, _dir, model, _login) = open(cx, "stubs");
-        cx.update_window(window.into(), |_, window, cx| {
-            window.render_frame(cx);
-            window.click(element_id("send-test-notification-btn"), cx);
-            window.click(element_id("check-updates-btn"), cx);
-        })
-        .expect("window alive");
-        assert_eq!(
-            model.update(cx, |model, _| model.test_notification_requests()),
-            1
-        );
-        assert_eq!(
-            model.update(cx, |model, _| model.update_check_requests()),
-            1
-        );
+    fn notification_test_shows_refusal_then_clears_it_on_retry(cx: &mut TestAppContext) {
+        use crate::notify::{Notice, NotificationSink};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct Permission(AtomicBool);
+        impl NotificationSink for Permission {
+            fn dispatch(&self, _: Notice) -> gpui_kit::Task<Result<(), String>> {
+                gpui_kit::Task::ready(if self.0.load(Ordering::Relaxed) {
+                    Ok(())
+                } else {
+                    Err("Blocked by macOS".into())
+                })
+            }
+        }
+
+        let permission = Arc::new(Permission(AtomicBool::new(false)));
+        let (window, _, _, _) = open_with_sink(cx, "notifications", permission.clone());
+        for allowed in [false, true] {
+            permission.0.store(allowed, Ordering::Relaxed);
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.click(element_id("send-test-notification-btn"), cx);
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find(element_id("test-notification-status")).label(),
+                    Some("Sending…")
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let status = window.find(element_id("test-notification-status"));
+                let text = status.label().unwrap();
+                if allowed {
+                    assert!(text.contains("Sent to macOS"));
+                    assert!(!text.contains("Blocked"));
+                } else {
+                    assert!(text.contains("Blocked by macOS"));
+                }
+            })
+            .unwrap();
+        }
     }
 
     /// Launch-at-login: a successful toggle writes the login item AND
@@ -1120,6 +1185,10 @@ mod tests {
             window.click(element_id("check-updates-btn"), cx);
         })
         .expect("window alive");
+        assert_eq!(
+            model.update(cx, |model, _| model.update_check_requests()),
+            1
+        );
         // The fetch runs on the tokio runtime, not the GPUI executor —
         // poll until the result landed (the tests/state.rs pattern).
         for _ in 0..500 {

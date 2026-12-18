@@ -6,7 +6,7 @@
 
   LSUIElement keeps the app out of the Dock (menu bar app, like the Electron
   build's extendInfo). No NSAppleEventsUsageDescription: the app sends no
-  Apple events. CFBundleIconFile names Resources/app.icns without extension.
+  Apple events.
 -->
 <plist version="1.0">
 <dict>
@@ -17,7 +17,7 @@
 	<key>CFBundleExecutable</key>
 	<string>gitlabradar</string>
 	<key>CFBundleIconFile</key>
-	<string>app</string>
+	<string>app.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.tourniercy.gitlabradar</string>
 	<key>CFBundleInfoDictionaryVersion</key>

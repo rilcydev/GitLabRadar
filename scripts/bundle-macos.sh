@@ -28,6 +28,8 @@ echo "==> Building gitlabradar ${VERSION} (release)..."
 cargo build --release -p gitlabradar
 
 echo "==> Assembling ${APP}..."
+# System icon services must be able to traverse the bundle and read its icon.
+umask 022
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/gitlabradar "$APP/Contents/MacOS/gitlabradar"

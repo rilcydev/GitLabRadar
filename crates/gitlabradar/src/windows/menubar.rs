@@ -313,7 +313,7 @@ impl MenubarView {
         // The transparent-titlebar trick keeps the standard buttons around;
         // a menubar popup wants none of them.
         #[cfg(target_os = "macos")]
-        if let Some(ns_window) = native::ns_window(window) {
+        if let Some(ns_window) = super::ns_window(window) {
             native::hide_traffic_lights(&ns_window);
             native::clamp_resizable_size(&ns_window);
         }
@@ -408,7 +408,7 @@ impl MenubarView {
         self.model.update(cx, |model, cx| model.on_popup_show(cx));
 
         #[cfg(target_os = "macos")]
-        if let Some(ns_window) = native::ns_window(window) {
+        if let Some(ns_window) = super::ns_window(window) {
             let width = ns_window.frame().size.width;
             let anchor = match native::anchor(cx, width) {
                 Some(anchor) => anchor,
@@ -438,7 +438,7 @@ impl MenubarView {
         self.visible = false;
         cx.notify();
         #[cfg(target_os = "macos")]
-        if let Some(ns_window) = native::ns_window(window) {
+        if let Some(ns_window) = super::ns_window(window) {
             native::hide_panel(&ns_window);
         }
     }
@@ -963,30 +963,9 @@ impl Render for MenubarView {
 
 #[cfg(target_os = "macos")]
 mod native {
-    use objc2::rc::Retained;
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSScreen, NSView, NSWindow, NSWindowButton};
+    use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWindowButton};
     use objc2_foundation::{NSPoint, NSSize};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle as RawWindowHandleOf};
-
-    use gpui_kit::Window;
-
-    /// The panel's native `NSWindow` (an `NSPanel` for `WindowKind::PopUp`),
-    /// reached through the standard raw-window-handle path: gpui's content
-    /// view → its window.
-    pub(super) fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
-        // `Window` has an inherent `window_handle` (the gpui handle), so the
-        // raw-window-handle trait methods are called fully qualified.
-        let win: RawWindowHandleOf<'_> = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::AppKit(handle) = win.as_raw() else {
-            return None;
-        };
-        // SAFETY: `ns_view` points at the live GPUI content view (an NSView
-        // subclass) for the duration of the call; retaining it keeps the
-        // object alive past the raw borrow.
-        let view = unsafe { Retained::<NSView>::retain(handle.ns_view.as_ptr().cast()) }?;
-        view.window()
-    }
 
     /// Hides the close/minimize/zoom buttons the transparent titlebar keeps
     /// around — a menubar popup has no use for them.
@@ -1075,18 +1054,6 @@ mod native {
     /// whole GPUI window state).
     pub(super) fn hide_panel(ns_window: &NSWindow) {
         ns_window.orderOut(None);
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod native {
-    // Anchoring/hiding are AppKit-specific; non-macOS builds compile with
-    // the logical state machine intact and no native calls (the panel would
-    // stay at its creation bounds). Linux lands with the Wayland work.
-    use gpui_kit::Window;
-
-    pub(super) fn ns_window(_window: &Window) -> Option<()> {
-        None
     }
 }
 

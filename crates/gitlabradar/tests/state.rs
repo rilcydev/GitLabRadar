@@ -31,8 +31,9 @@ struct RecordingSink {
 }
 
 impl NotificationSink for RecordingSink {
-    fn dispatch(&self, notice: &Notice) {
-        self.notices.lock().unwrap().push(notice.clone());
+    fn dispatch(&self, notice: Notice) -> gpui_kit::Task<Result<(), String>> {
+        self.notices.lock().unwrap().push(notice);
+        gpui_kit::Task::ready(Ok(()))
     }
 }
 
@@ -464,23 +465,12 @@ fn send_test_notification_dispatches_ungated(cx: &mut TestAppContext) {
             Arc::clone(&sink) as Arc<dyn NotificationSink>,
         )
     });
-    entity.update(cx, |model, _| {
-        assert_eq!(model.test_notification_requests(), 0);
-        model.send_test_notification();
-    });
+    entity.update(cx, |model, _| model.send_test_notification().detach());
     let notices = sink.notices.lock().unwrap();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].title, "GitLabRadar");
     assert_eq!(notices[0].body, "This is a test notification.");
     assert_eq!(notices[0].url, None);
-    drop(notices);
-    cx.update(|cx| {
-        assert_eq!(
-            entity.read(cx).test_notification_requests(),
-            1,
-            "the observability counter still counts the dispatch"
-        );
-    });
 }
 
 /// A newer release lands in `update_status`/`update_info`; an older (or
